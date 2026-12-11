@@ -348,10 +348,11 @@ function chartSvg(title, sub, s, tick, matelas) {
 function tile(l, v, s, color, sm) { return '<div class="tile' + (sm ? ' sm' : '') + '"><span class="l">' + l + '</span><span class="v"' + (color ? ' style="color:' + color + '"' : '') + '>' + v + '</span><span class="s">' + s + '</span></div>'; }
 
 function viewDash(R) {
+  var ALS = (S.noCode ? [{ lvl: 'r', txt: '<b>Aucun code d\'accès défini</b> : la page est ouverte à quiconque a le lien. Choisir un code dans « Paramètres », rubrique Accès.' }] : []).concat(R.alerts);
   var P = S.params, h = '';
   var tags = { r: 'Urgent', o: 'À voir', i: 'Info' };
-  h += '<section class="card flush" aria-label="Alertes"><div class="alerts"><h2>Alertes <span class="sub">(' + R.alerts.length + ')</span></h2>' +
-    (R.alerts.length ? R.alerts.map(function (a) { return '<div class="al ' + a.lvl + '"><span class="tag">' + tags[a.lvl] + '</span><span>' + a.txt + '</span></div>'; }).join('') : '<p class="muted" style="margin:0">Aucune alerte.</p>') + '</div></section>';
+  h += '<section class="card flush" aria-label="Alertes"><div class="alerts"><h2>Alertes <span class="sub">(' + ALS.length + ')</span></h2>' +
+    (ALS.length ? ALS.map(function (a) { return '<div class="al ' + a.lvl + '"><span class="tag">' + tags[a.lvl] + '</span><span>' + a.txt + '</span></div>'; }).join('') : '<p class="muted" style="margin:0">Aucune alerte.</p>') + '</div></section>';
   var biat = P.accounts.filter(function (a) { return !a.inTotal; }).map(function (a) { return esc(a.label) + ' ' + fmt(R.start[a.key]); }).join(', ');
   var aged = R.aging.reduce(function (s, x) { return s + x; }, 0);
   h += '<section class="tiles" aria-label="Indicateurs">' +
@@ -480,7 +481,7 @@ function viewParam() {
     '<label class="f">Paiements « en cours » ignorés après (jours)' + inp('staleDays', P.staleDays) + '</label>' +
     '</div></section></div><div class="col">' +
     '<section class="card" style="display:flex;flex-direction:column;gap:14px"><div><h2>Alertes</h2><span class="sub">Seuils validés le 11/12/2026, modifiables ici.</span></div><table class="t"><tbody>' + al.map(function (x) { return '<tr><td>' + x[1] + '</td><td style="width:150px">' + inp('al_' + x[0], P.alerts[x[0]]) + '</td></tr>'; }).join('') + '</tbody></table></section>' +
-    '<section class="card" style="display:flex;flex-direction:column;gap:14px"><div><h2>Accès</h2><span class="sub">Un seul code, le vôtre.</span></div><div class="formrow" style="grid-template-columns:repeat(2,minmax(0,1fr))"><label class="f">Ancien code<input class="in" type="password" id="oldCode" autocomplete="off"></label><label class="f">Nouveau code (6 caractères min.)<input class="in" type="password" id="newCode" autocomplete="off"></label></div><div style="display:flex;gap:12px;flex-wrap:wrap"><button class="btn sec small" type="button" id="chgCode">Changer le code</button><button class="btn sec small" type="button" id="logoutAll">Déconnecter tous les appareils</button></div></section>' +
+    '<section class="card" style="display:flex;flex-direction:column;gap:14px"><div><h2>Accès</h2><span class="sub">Un seul code, le vôtre.</span></div><div class="formrow" style="grid-template-columns:repeat(2,minmax(0,1fr))"><label class="f">Ancien code (vide si aucun)<input class="in" type="password" id="oldCode" autocomplete="off"></label><label class="f">Nouveau code (6 caractères min.)<input class="in" type="password" id="newCode" autocomplete="off"></label></div><div style="display:flex;gap:12px;flex-wrap:wrap"><button class="btn sec small" type="button" id="chgCode">Changer le code</button><button class="btn sec small" type="button" id="logoutAll">Déconnecter tous les appareils</button></div></section>' +
     '</div></div>';
   var fr = { mensuel: 'Mensuel', trimestriel: 'Trimestriel', annuel: 'Annuel', unique: 'Une seule fois' };
   h += '<section class="card flush"><div class="ch"><h2>Charges récurrentes (hors Odoo)</h2><span class="sub">Saisies une fois, projetées dans la prévision. Montant 0 = ignorée. Trimestriel / annuel : mois séparés par des virgules (ex. 1,4,7,10).</span></div><div class="scroll"><table class="t"><thead><tr><th>Libellé</th><th class="n">Montant (TND)</th><th>Fréquence</th><th>Jour</th><th>Mois</th><th>Date (une fois)</th><th>Compte</th><th>Fiscal</th><th></th></tr></thead><tbody>' +
@@ -586,7 +587,7 @@ function start() {
   if (DEMO) $('#demoTag').classList.remove('hidden');
   api('data').then(function (j) {
     if (!j.ok) { toast(j.error); return; }
-    S.raw = j.raw; S.params = merge(DEFAULTS, j.params); S.photos = j.photos || [];
+    S.raw = j.raw; S.params = merge(DEFAULTS, j.params); S.photos = j.photos || []; S.noCode = !!j.noCode;
     S.retard = S.params.retardDefaut; S.impayes = S.params.impayesDefaut;
     recompute(); render(); if (S.raw) computeFiab();
   }).catch(function () {});

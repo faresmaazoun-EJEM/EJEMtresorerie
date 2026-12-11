@@ -36,6 +36,7 @@ function doPost(e) {
   try {
     var req = JSON.parse((e && e.postData && e.postData.contents) || '{}');
     var action = req.action;
+    ensureSetup_();
     if (action === 'login') return json_(login_(String(req.code || '')));
     checkToken_(req.token);
     if (action === 'data') return json_(getData_());
@@ -75,8 +76,8 @@ function login_(code) {
   }
   var salt = p.getProperty('CODE_SALT');
   var hash = p.getProperty('CODE_HASH');
-  if (!salt || !hash) return { ok: false, error: 'Code non défini : exécuter definirCode() dans le script.' };
-  if (sha256Hex_(salt + code) !== hash) {
+  // Première connexion : tant qu'aucun code n'est défini, l'accès est ouvert ; choisir le code dans Paramètres.
+  if (salt && hash && sha256Hex_(salt + code) !== hash) {
     var fails = Number(p.getProperty('FAILS') || 0) + 1;
     if (fails >= MAX_FAILS) {
       p.setProperty('LOCK_UNTIL', String(Date.now() + LOCK_MINUTES * 60000));
@@ -106,7 +107,7 @@ function checkToken_(token) {
 
 function changeCode_(oldCode, newCode) {
   var p = PropertiesService.getScriptProperties();
-  if (sha256Hex_(p.getProperty('CODE_SALT') + oldCode) !== p.getProperty('CODE_HASH')) return { ok: false, error: 'Ancien code faux.' };
+  if (p.getProperty('CODE_HASH') && sha256Hex_(p.getProperty('CODE_SALT') + oldCode) !== p.getProperty('CODE_HASH')) return { ok: false, error: 'Ancien code faux.' };
   if (newCode.length < 6) return { ok: false, error: 'Le nouveau code doit faire au moins 6 caractères.' };
   setCode_(newCode);
   return { ok: true };
@@ -127,6 +128,20 @@ function setCode_(code) {
 }
 
 /* ===================== Installation (à lancer à la main) ===================== */
+
+/** Installation automatique au premier appel de la page (secret des jetons + lecture du lundi). */
+function ensureSetup_() {
+  var p = PropertiesService.getScriptProperties();
+  if (!p.getProperty('TOKEN_SECRET')) p.setProperty('TOKEN_SECRET', Utilities.getUuid() + Utilities.getUuid());
+  if (!p.getProperty('TRIGGER_OK')) {
+    try {
+      var has = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'photoDuLundi'; });
+      if (!has) ScriptApp.newTrigger('photoDuLundi').timeBased().onWeekDay(ScriptApp.WeekDay.MONDAY).atHour(6)
+        .inTimezone('Africa/Tunis').create();
+      p.setProperty('TRIGGER_OK', '1');
+    } catch (e) { /* sera réessayé au prochain appel */ }
+  }
+}
 
 /** 1) Exécuter une fois : crée le dossier Drive, le secret des jetons et la lecture du lundi 6 h. */
 function installer() {
@@ -204,7 +219,8 @@ function listPhotos_() {
 function getData_() {
   var raw = readFile_('derniere-lecture.json');
   var params = readFile_('parametres.json');
-  return { ok: true, raw: raw ? JSON.parse(raw) : null, params: params ? JSON.parse(params) : null, photos: listPhotos_() };
+  return { ok: true, raw: raw ? JSON.parse(raw) : null, params: params ? JSON.parse(params) : null, photos: listPhotos_(),
+    noCode: !PropertiesService.getScriptProperties().getProperty('CODE_HASH') };
 }
 
 function saveParams_(params) {
