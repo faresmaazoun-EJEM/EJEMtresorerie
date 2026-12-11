@@ -1,0 +1,643 @@
+/* EJEM – Trésorerie prévisionnelle. Page seule : le calcul se fait ici, les données viennent du relais Google. */
+(function () {
+'use strict';
+
+var RELAY = (window.EJEM_CONFIG && window.EJEM_CONFIG.RELAY_URL || '').trim();
+var DEMO = !RELAY || /[?&]demo=1/.test(location.search);
+var TOKEN_KEY = 'ejem_tres_token';
+var H = 370; // horizon de calcul en jours
+
+/* ---------------- Paramètres par défaut ---------------- */
+var DEFAULTS = {
+  accounts: [
+    { key: 'abc', label: 'ABC siège (TND)', journals: [10], inTotal: true, manual: '', manualDate: '', seuil: 100000 },
+    { key: 'att', label: 'Attijari TND (LAC 101)', journals: [17], inTotal: true, manual: '', manualDate: '', seuil: 50000 },
+    { key: 'caisse', label: 'Caisse espèces', journals: [9, 11], inTotal: true, manual: '', manualDate: '', seuil: 5000 },
+    { key: 'biat', label: 'BIAT (dormant)', journals: [6, 16], inTotal: false, manual: '', manualDate: '', seuil: 0, dormant: true }
+  ],
+  defaultPay: 'abc', defaultCollect: 'abc',
+  alerts: { horizonSeuil: 30, grosseSortie: 20000, grosseSortieJours: 7, fiscalJours: 5, echuJours: 3, tauxJours: 7,
+    ecartMontant: 1000, ecartJours: 5, donneesHeures: 24 },
+  margeChange: 3, matelasJours: 30, retardDefaut: 15, impayesDefaut: 5,
+  delaiEchus: 15, exclusionClients: 90, staleDays: 30, maxRetardClient: 60,
+  recurring: [
+    { id: 'r1', label: 'Salaires', amount: 0, freq: 'mensuel', day: 26, months: '', date: '', account: 'abc', fiscal: false },
+    { id: 'r2', label: 'CNSS', amount: 0, freq: 'trimestriel', day: 15, months: '1,4,7,10', date: '', account: 'abc', fiscal: true },
+    { id: 'r3', label: 'TVA et retenues (estimation)', amount: 0, freq: 'mensuel', day: 28, months: '', date: '', account: 'abc', fiscal: true },
+    { id: 'r4', label: 'Loyer dépôt', amount: 70000, freq: 'unique', day: 25, months: '', date: '2026-12-25', account: 'abc', fiscal: false },
+    { id: 'r5', label: 'Crédits bancaires', amount: 0, freq: 'mensuel', day: 5, months: '', date: '', account: 'abc', fiscal: false },
+    { id: 'r6', label: 'Leasing', amount: 0, freq: 'mensuel', day: 10, months: '', date: '', account: 'abc', fiscal: false },
+    { id: 'r7', label: 'Carburant', amount: 0, freq: 'mensuel', day: 30, months: '', date: '', account: 'abc', fiscal: false },
+    { id: 'r8', label: 'Assurances', amount: 0, freq: 'annuel', day: 15, months: '1', date: '', account: 'abc', fiscal: false }
+  ],
+  placements: [],
+  excludedPayments: [], includedStale: []
+};
+
+/* ---------------- Outils ---------------- */
+function $(s, r) { return (r || document).querySelector(s); }
+function $$(s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); }
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+function clone(o) { return JSON.parse(JSON.stringify(o)); }
+function fmt(n) { return Math.round(n || 0).toLocaleString('fr-FR').replace(/ | /g, ' '); }
+function tnd(n) { return fmt(n) + ' TND'; }
+function pad(n) { return (n < 10 ? '0' : '') + n; }
+function parseD(s) { var p = String(s).slice(0, 10).split('-'); return new Date(Date.UTC(+p[0], +p[1] - 1, +p[2])); }
+function isoD(d) { return d.getUTCFullYear() + '-' + pad(d.getUTCMonth() + 1) + '-' + pad(d.getUTCDate()); }
+function addDays(s, n) { var d = parseD(s); d.setUTCDate(d.getUTCDate() + n); return isoD(d); }
+function diffDays(a, b) { return Math.round((parseD(b) - parseD(a)) / 86400000); }
+function dm(s) { if (!s) return '—'; var d = parseD(s); return pad(d.getUTCDate()) + '/' + pad(d.getUTCMonth() + 1); }
+function dmy(s) { if (!s) return '—'; var d = parseD(s); return pad(d.getUTCDate()) + '/' + pad(d.getUTCMonth() + 1) + '/' + d.getUTCFullYear(); }
+var MOIS = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
+function num(v, def) { var x = parseFloat(String(v).replace(/\s/g, '').replace(',', '.')); return isFinite(x) ? x : (def || 0); }
+function merge(def, saved) {
+  if (!saved) return clone(def);
+  var out = clone(def);
+  Object.keys(saved).forEach(function (k) {
+    if (k === 'alerts') out.alerts = Object.assign({}, def.alerts, saved.alerts || {});
+    else out[k] = saved[k];
+  });
+  return out;
+}
+function toast(msg) { var t = document.createElement('div'); t.className = 'toast'; t.textContent = msg; document.body.appendChild(t); setTimeout(function () { t.remove(); }, 3000); }
+
+/* ---------------- État ---------------- */
+var S = { raw: null, params: clone(DEFAULTS), photos: [], tab: 'dash', retard: null, impayes: null, selCell: null, fiab: null, res: null };
+
+/* ---------------- Relais ---------------- */
+function api(action, body) {
+  if (DEMO) return demoApi(action, body);
+  var payload = Object.assign({ action: action, token: localStorage.getItem(TOKEN_KEY) || '' }, body || {});
+  return fetch(RELAY, { method: 'POST', body: JSON.stringify(payload) })
+    .then(function (r) { return r.json(); })
+    .then(function (j) {
+      if (j.auth) { localStorage.removeItem(TOKEN_KEY); showLogin(j.error); throw new Error(j.error); }
+      return j;
+    });
+}
+
+/* ======================================================================
+   MOTEUR DE CALCUL
+   ====================================================================== */
+function compute(raw, P, opts) {
+  opts = opts || {};
+  var today = opts.today || raw.today;
+  var retard = opts.retard != null ? opts.retard : P.retardDefaut;
+  var impayes = opts.impayes != null ? opts.impayes : P.impayesDefaut;
+  var A = P.alerts;
+  var idx = function (d) { return diffDays(today, d); };
+  var accByJournal = {}; P.accounts.forEach(function (a) { (a.journals || []).forEach(function (j) { accByJournal[j] = a.key; }); });
+  var accKeys = P.accounts.map(function (a) { return a.key; });
+  var inTotal = {}; P.accounts.forEach(function (a) { inTotal[a.key] = !!a.inTotal; });
+  var accOf = function (jid, def) { return accByJournal[jid] || def; };
+
+  // Soldes de départ
+  var odooBal = {}; accKeys.forEach(function (k) { odooBal[k] = 0; });
+  (raw.journals || []).forEach(function (j) { var k = accByJournal[j.id]; if (k) odooBal[k] += j.balance; });
+  var start = {}, manualUsed = {};
+  P.accounts.forEach(function (a) {
+    var hasManual = a.manual !== '' && a.manual != null && !opts.ignoreManual;
+    start[a.key] = hasManual ? num(a.manual) : odooBal[a.key];
+    manualUsed[a.key] = hasManual;
+  });
+
+  var flows = [], stale = [], excluded = [], overdueTraites = [], overdueSupplier = [], oldClient = [];
+  var excl = {}; (P.excludedPayments || []).forEach(function (id) { excl[id] = 1; });
+  var incl = {}; (P.includedStale || []).forEach(function (id) { incl[id] = 1; });
+
+  // Paiements en cours
+  (raw.payments || []).forEach(function (p) {
+    if (excl[p.id]) { excluded.push(p); return; }
+    var isTraite = /^traite/i.test(p.method);
+    var ref = p.due || p.date, i = idx(ref);
+    var acc = accOf(p.journalId, p.dir === 'in' ? P.defaultCollect : P.defaultPay);
+    if (i < 0 && -i > P.staleDays && !incl[p.id]) { stale.push(p); return; }
+    if (i < 0 && -i > A.echuJours && isTraite && p.dir === 'in') overdueTraites.push(p);
+    var amt = p.dir === 'in' ? p.amount : -p.amount;
+    flows.push({ d: Math.max(0, i), amt: amt, acc: acc, kind: (isTraite ? 'Traite ' : p.method + ' ') + (p.dir === 'in' ? 'client' : 'fournisseur'),
+      label: (p.number || p.name), partner: p.partner, partnerId: p.partnerId, client: p.dir === 'in', traite: isTraite && p.dir === 'in', src: p });
+  });
+
+  // Retard moyen par client (factures échues ouvertes de moins de X jours)
+  var lagSum = {}, lagW = {};
+  (raw.invoices || []).forEach(function (m) {
+    if (m.type !== 'out_invoice') return;
+    var age = -idx(m.due);
+    if (age > 0 && age <= P.exclusionClients) { lagSum[m.partnerId] = (lagSum[m.partnerId] || 0) + age * m.residualTnd; lagW[m.partnerId] = (lagW[m.partnerId] || 0) + m.residualTnd; }
+  });
+  var lagOf = function (pid) { return lagW[pid] ? Math.min(P.maxRetardClient, Math.round(lagSum[pid] / lagW[pid])) : 0; };
+
+  // Factures et avoirs
+  var rates = raw.rates || {};
+  var aging = [0, 0, 0, 0], overdueByClient = {};
+  (raw.invoices || []).forEach(function (m) {
+    var i = idx(m.due);
+    if (m.type === 'out_invoice') {
+      var d, age = -i;
+      if (i >= 0) d = i + lagOf(m.partnerId);
+      else {
+        var b = age <= 30 ? 0 : age <= 60 ? 1 : age <= 90 ? 2 : 3;
+        if (age > P.exclusionClients) b = 3;
+        aging[b] += m.residualTnd;
+        var oc = overdueByClient[m.partnerId] || (overdueByClient[m.partnerId] = { partner: m.partner, amount: 0, maxAge: 0, lag: lagOf(m.partnerId) });
+        oc.amount += m.residualTnd; oc.maxAge = Math.max(oc.maxAge, age);
+        if (age > P.exclusionClients) { oldClient.push(m); return; }
+        d = P.delaiEchus;
+      }
+      flows.push({ d: d, amt: m.residualTnd, acc: P.defaultCollect, kind: 'Facture client', label: m.name, partner: m.partner, partnerId: m.partnerId, client: true, src: m });
+    } else if (m.type === 'out_refund') {
+      flows.push({ d: Math.max(0, i), amt: -m.residualTnd, acc: P.defaultCollect, kind: 'Avoir client', label: m.name, partner: m.partner, src: m });
+    } else if (m.type === 'in_invoice' || m.type === 'in_refund') {
+      var amt = m.residualTnd;
+      if (m.currency && m.currency !== 'TND') {
+        var r = rates[m.currency];
+        amt = (r ? m.residual * r.rate : m.residualTnd) * (1 + P.margeChange / 100);
+      }
+      if (m.type === 'in_invoice' && i < -A.echuJours) overdueSupplier.push(m);
+      flows.push({ d: Math.max(0, i), amt: m.type === 'in_invoice' ? -amt : amt, acc: P.defaultPay, kind: m.type === 'in_invoice' ? 'Facture fournisseur' : 'Avoir fournisseur',
+        label: m.name + (m.currency !== 'TND' ? ' (' + m.currency + ')' : ''), partner: m.partner, src: m });
+    }
+  });
+
+  // Charges récurrentes
+  var endD = addDays(today, H - 1);
+  (P.recurring || []).forEach(function (r) {
+    var a = num(r.amount); if (!a) return;
+    var dates = [];
+    if (r.freq === 'unique') { if (r.date) dates.push(r.date); }
+    else {
+      var months = r.freq === 'mensuel' ? [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] : String(r.months || '').split(',').map(function (x) { return parseInt(x, 10); }).filter(function (x) { return x >= 1 && x <= 12; });
+      var t = parseD(today);
+      for (var k = 0; k < 14; k++) {
+        var y = t.getUTCFullYear(), mo = t.getUTCMonth() + k, yy = y + Math.floor(mo / 12), mm = mo % 12;
+        if (months.indexOf(mm + 1) < 0) continue;
+        var last = new Date(Date.UTC(yy, mm + 1, 0)).getUTCDate();
+        dates.push(yy + '-' + pad(mm + 1) + '-' + pad(Math.min(num(r.day, 1), last)));
+      }
+    }
+    dates.forEach(function (ds) { var i = idx(ds); if (i >= 0 && ds <= endD) flows.push({ d: i, amt: -a, acc: r.account || P.defaultPay, kind: 'Charge récurrente', label: r.label, partner: '', fiscal: !!r.fiscal }); });
+  });
+
+  // Placements
+  (P.placements || []).forEach(function (pl) {
+    var i0 = idx(pl.start), i1 = i0 + num(pl.days);
+    if (i0 >= 0) flows.push({ d: i0, amt: -num(pl.amount), acc: pl.account, kind: 'Placement', label: pl.type + ' ' + pl.bank, partner: '' });
+    if (i1 >= 0) flows.push({ d: i1, amt: num(pl.amount), acc: pl.account, kind: 'Retour placement', label: pl.type + ' ' + pl.bank, partner: '' });
+  });
+
+  // Séries quotidiennes
+  function series(prudent) {
+    var per = {}; accKeys.forEach(function (k) { per[k] = new Float64Array(H); });
+    flows.forEach(function (f) {
+      var d = f.d, amt = f.amt;
+      if (prudent && f.client && amt > 0) { d += retard; if (f.traite) amt *= (1 - impayes / 100); }
+      if (d < H && per[f.acc]) per[f.acc][d] += amt;
+    });
+    var out = {}, tot = new Float64Array(H);
+    accKeys.forEach(function (k) {
+      var s = new Float64Array(H), b = start[k];
+      for (var i = 0; i < H; i++) { b += per[k][i]; s[i] = b; if (inTotal[k]) tot[i] += b; }
+      out[k] = s;
+    });
+    out.__total = tot;
+    return out;
+  }
+  var N = series(false), Pp = series(true);
+  var totN = N.__total, totP = Pp.__total;
+
+  var outSum = 0;
+  flows.forEach(function (f) { if (f.amt < 0 && f.d < 90 && inTotal[f.acc]) outSum += -f.amt; });
+  var avgOut = outSum / 90;
+  var matelas = avgOut * P.matelasJours;
+  function minIn(s, n) { var m = Infinity, at = 0; for (var i = 0; i < n; i++) if (s[i] < m) { m = s[i]; at = i; } return { v: m, d: addDays(today, at), i: at }; }
+  var pbN = minIn(totN, 90), pbP = minIn(totP, 90);
+  var totalStart = 0; P.accounts.forEach(function (a) { if (a.inTotal) totalStart += start[a.key]; });
+
+  // Recommandation de placement
+  var sur = Math.max(0, Math.floor((pbP.v - matelas) / 100) * 100);
+  var L = 0, minE = Infinity, maxE = -Infinity;
+  for (var i = 0; i < H; i++) {
+    var e = totP[i] - sur - matelas;
+    if (i < 90) maxE = Math.max(maxE, e);
+    if (e >= 500000 && L === i) { L++; minE = Math.min(minE, e); }
+  }
+  var cdDays = Math.floor(L / 10) * 10, cdN = cdDays >= 10 ? Math.floor(minE / 500000) : 0;
+  var reco = { sur: sur, cat: sur > 0 ? { amount: sur, days: 90, from: today, to: addDays(today, 90) } : null,
+    cd: cdN >= 1 ? { amount: cdN * 500000, days: cdDays, from: today, to: addDays(today, cdDays) } : null, maxExcess: maxE };
+
+  // Graphiques
+  var daily = { labels: [], n: [], p: [] };
+  for (i = 0; i < 60; i++) { daily.labels.push(dm(addDays(today, i))); daily.n.push(totN[i]); daily.p.push(totP[i]); }
+  var weekly = { labels: [], n: [], p: [] };
+  for (var w = 0; w < 13; w++) { var wi = w * 7 + 6; weekly.labels.push('S' + (w + 1) + ' · ' + dm(addDays(today, wi))); weekly.n.push(totN[wi]); weekly.p.push(totP[wi]); }
+  var monthly = { labels: [], n: [], p: [] }, td = parseD(today);
+  for (var m = 0; m < 12; m++) {
+    var last = new Date(Date.UTC(td.getUTCFullYear(), td.getUTCMonth() + m + 1, 0)), li = Math.min(H - 1, idx(isoD(last)));
+    monthly.labels.push(MOIS[last.getUTCMonth()]); monthly.n.push(totN[li]); monthly.p.push(totP[li]);
+  }
+
+  // Entrées clients 90 jours, concentration
+  var byClient = {}, clientIn = 0;
+  flows.forEach(function (f) { if (f.client && f.amt > 0 && f.d < 90) { clientIn += f.amt; var k = f.partner || '—'; byClient[k] = (byClient[k] || 0) + f.amt; } });
+  var topClients = Object.keys(byClient).map(function (k) { return { partner: k, amount: byClient[k] }; }).sort(function (a, b) { return b.amount - a.amount; });
+  var top5 = topClients.slice(0, 5), top5Sum = top5.reduce(function (s, x) { return s + x.amount; }, 0);
+
+  // Alertes
+  var alerts = [];
+  P.accounts.forEach(function (a) {
+    if (!a.inTotal || !num(a.seuil)) return;
+    var s = N[a.key];
+    for (var i = 0; i <= A.horizonSeuil && i < H; i++) if (s[i] < num(a.seuil)) {
+      var mn = minIn(s, A.horizonSeuil + 1);
+      alerts.push({ lvl: 'r', txt: '<b>' + esc(a.label) + '</b> passe sous son seuil de ' + tnd(a.seuil) + ' le ' + dmy(addDays(today, i)) + ' (point bas ' + tnd(mn.v) + ' le ' + dm(mn.d) + ').' });
+      break;
+    }
+  });
+  if (pbP.v < matelas) alerts.push({ lvl: 'r', txt: 'Scénario prudent : le point bas du <b>' + dmy(pbP.d) + '</b> (' + tnd(pbP.v) + ') passe sous le matelas de sécurité (' + tnd(matelas) + ').' });
+  if (overdueTraites.length) alerts.push({ lvl: 'r', txt: overdueTraites.length + ' traite(s) client échue(s) non encaissée(s) depuis plus de ' + A.echuJours + ' jours : ' + tnd(overdueTraites.reduce(function (s, p) { return s + p.amount; }, 0)) + '. Voir « Traites et clients ».' });
+  if (overdueSupplier.length) alerts.push({ lvl: 'r', txt: overdueSupplier.length + ' facture(s) fournisseur échue(s) non payée(s) depuis plus de ' + A.echuJours + ' jours : ' + tnd(overdueSupplier.reduce(function (s, m) { return s + m.residualTnd; }, 0)) + '.' });
+  var big = flows.filter(function (f) { return f.amt < -A.grosseSortie && f.d <= A.grosseSortieJours; }).sort(function (a, b) { return a.d - b.d; });
+  big.slice(0, 4).forEach(function (f) { alerts.push({ lvl: 'o', txt: 'Grosse sortie : ' + esc(f.kind.toLowerCase()) + ' ' + esc(f.partner || f.label) + ', ' + tnd(-f.amt) + ' le ' + dmy(addDays(today, f.d)) + '.' }); });
+  if (big.length > 4) alerts.push({ lvl: 'o', txt: (big.length - 4) + ' autre(s) grosse(s) sortie(s) dans les ' + A.grosseSortieJours + ' jours.' });
+  flows.filter(function (f) { return f.fiscal && f.d <= A.fiscalJours; }).forEach(function (f) { alerts.push({ lvl: 'o', txt: 'Échéance : ' + esc(f.label) + ', ' + tnd(-f.amt) + ' le ' + dmy(addDays(today, f.d)) + '.' }); });
+  Object.keys(rates).forEach(function (c) { var age = diffDays(rates[c].date, today); if (age > A.tauxJours) alerts.push({ lvl: 'o', txt: 'Taux ' + c + ' dans Odoo du ' + dmy(rates[c].date) + ' (' + age + ' jours). Marge de sécurité de ' + P.margeChange + ' % appliquée aux factures en devises.' }); });
+  P.accounts.forEach(function (a) {
+    if (!manualUsed[a.key]) return;
+    var ec = num(a.manual) - odooBal[a.key];
+    if (Math.abs(ec) > A.ecartMontant) alerts.push({ lvl: 'o', txt: 'Écart ' + esc(a.label) + ' : solde Odoo ' + tnd(odooBal[a.key]) + ', solde saisi ' + tnd(num(a.manual)) + ' (' + (ec > 0 ? '+' : '−') + fmt(Math.abs(ec)) + ' TND). Relevé à rapprocher.' });
+    if (a.manualDate && diffDays(a.manualDate, today) > A.ecartJours) alerts.push({ lvl: 'o', txt: 'Solde saisi de ' + esc(a.label) + ' daté du ' + dmy(a.manualDate) + ' : à mettre à jour.' });
+  });
+  if (raw.readAt && !opts.noAge) { var hrs = (Date.now() - new Date(raw.readAt).getTime()) / 3600000; if (hrs > A.donneesHeures) alerts.push({ lvl: 'o', txt: 'Données Odoo lues il y a ' + Math.floor(hrs) + ' h : cliquer sur « Actualiser ».' }); }
+  if (stale.length) alerts.push({ lvl: 'i', txt: stale.length + ' paiement(s) « en cours » de plus de ' + P.staleDays + ' jours ne sont pas comptés (souvent déjà passés en banque) : ' + tnd(stale.reduce(function (s, p) { return s + p.amount; }, 0)) + '. Voir « Traites et clients ».' });
+
+  return { today: today, start: start, odooBal: odooBal, manualUsed: manualUsed, totalStart: totalStart, N: N, P: Pp, totN: totN, totP: totP,
+    flows: flows, stale: stale, excluded: excluded, overdueTraites: overdueTraites, oldClient: oldClient, aging: aging,
+    overdueByClient: overdueByClient, avgOut: avgOut, matelas: matelas, pbN: pbN, pbP: pbP, jours: avgOut ? totalStart / avgOut : Infinity,
+    reco: reco, daily: daily, weekly: weekly, monthly: monthly, top5: top5, top5Share: clientIn ? top5Sum / clientIn : 0, clientIn: clientIn,
+    alerts: alerts, retard: retard, impayes: impayes };
+}
+
+/* Solde réel total par jour (historique Odoo) */
+function realDaily(raw, P) {
+  var h = raw.history; if (!h) return {};
+  var accs = {};
+  P.accounts.forEach(function (a) { if (!a.inTotal) return; (a.journals || []).forEach(function (jid) { (raw.journals || []).forEach(function (j) { if (j.id === jid) accs[j.accountId] = 1; }); }); });
+  var b = 0; Object.keys(h.opening || {}).forEach(function (k) { if (accs[k]) b += h.opening[k]; });
+  var byDay = {}; (h.moves || []).forEach(function (m) { if (accs[m.accountId]) byDay[m.date] = (byDay[m.date] || 0) + m.amount; });
+  var out = {}, d = h.start, end = raw.today;
+  while (d <= end) { b += byDay[d] || 0; out[d] = b; d = addDays(d, 1); }
+  return out;
+}
+
+/* Fiabilité : photo la plus ancienne d'au moins 7 jours (idéalement 28+) comparée au réel */
+function computeFiab() {
+  S.fiab = null;
+  var today = S.raw.today;
+  var cands = S.photos.filter(function (d) { return diffDays(d, today) >= 7; });
+  if (!cands.length) { renderIfDash(); return; }
+  var good = cands.filter(function (d) { return diffDays(d, today) >= 28; });
+  var pick = good.length ? good[good.length - 1] : cands[0];
+  api('photo', { date: pick }).then(function (j) {
+    if (!j.ok) return;
+    var real = realDaily(S.raw, S.params);
+    var r = compute(j.raw, S.params, { ignoreManual: true, noAge: true });
+    var err = 0, base = 0, n = 0;
+    for (var i = 0; i < 31; i++) {
+      var d = addDays(j.raw.today, i); if (d >= today) break;
+      if (real[d] == null) continue;
+      err += Math.abs(r.totN[i] - real[d]); base += Math.abs(real[d]); n++;
+    }
+    if (n) S.fiab = { pct: err / base * 100, from: j.raw.today, to: addDays(j.raw.today, n - 1), days: n };
+    renderIfDash();
+  }).catch(function () {});
+}
+function renderIfDash() { if (S.tab === 'dash' && S.res) render(); }
+
+/* ======================================================================
+   AFFICHAGE
+   ====================================================================== */
+var C = { te: '#017E84', or: '#B45309', re: '#B42318', mu: '#5E5E63' };
+
+function chartSvg(title, sub, s, tick, matelas) {
+  var W = 440, Hh = 240, l = 52, r = 10, t = 14, b = 30;
+  var vals = s.n.concat(s.p, [matelas]);
+  var lo = Math.min.apply(null, vals), hi = Math.max.apply(null, vals);
+  var span = hi - lo || 1; lo -= span * 0.08; hi += span * 0.06;
+  var X = function (i) { return l + (W - l - r) * i / (s.n.length - 1); };
+  var Y = function (v) { return t + (Hh - t - b) * (1 - (v - lo) / (hi - lo)); };
+  var step = Math.pow(10, Math.floor(Math.log10((hi - lo) / 4))); var k = (hi - lo) / 4 / step; step *= k > 5 ? 10 : k > 2 ? 5 : k > 1 ? 2 : 1;
+  var g = '';
+  for (var v = Math.ceil(lo / step) * step; v <= hi; v += step) {
+    var y = Y(v).toFixed(1);
+    g += '<line x1="' + l + '" x2="' + (W - r) + '" y1="' + y + '" y2="' + y + '" stroke="#EEEEF2"/><text x="' + (l - 6) + '" y="' + (+y + 4) + '" text-anchor="end" font-size="10" fill="' + C.mu + '">' + fmt(v / 1000) + ' k</text>';
+  }
+  s.labels.forEach(function (lab, i) { if (i % tick === 0) g += '<text x="' + X(i).toFixed(1) + '" y="' + (Hh - 10) + '" text-anchor="middle" font-size="10" fill="' + C.mu + '">' + esc(lab.split(' · ').pop()) + '</text>'; });
+  var ym = Y(matelas).toFixed(1);
+  g += '<line x1="' + l + '" x2="' + (W - r) + '" y1="' + ym + '" y2="' + ym + '" stroke="' + C.re + '" stroke-width="1.5" stroke-dasharray="2 3"/>';
+  var pts = function (a) { return a.map(function (v, i) { return X(i).toFixed(1) + ',' + Y(v).toFixed(1); }).join(' '); };
+  g += '<polyline points="' + pts(s.p) + '" fill="none" stroke="' + C.or + '" stroke-width="2" stroke-dasharray="6 4"/>';
+  g += '<polyline points="' + pts(s.n) + '" fill="none" stroke="' + C.te + '" stroke-width="2.5"/>';
+  var mi = s.n.indexOf(Math.min.apply(null, s.n)), mp = s.p.indexOf(Math.min.apply(null, s.p));
+  g += '<circle cx="' + X(mi).toFixed(1) + '" cy="' + Y(s.n[mi]).toFixed(1) + '" r="4.5" fill="#fff" stroke="' + C.te + '" stroke-width="2"/>';
+  g += '<circle cx="' + X(mp).toFixed(1) + '" cy="' + Y(s.p[mp]).toFixed(1) + '" r="4.5" fill="#fff" stroke="' + C.or + '" stroke-width="2"/>';
+  var bw = (W - l - r) / (s.n.length - 1);
+  s.labels.forEach(function (lab, i) { g += '<rect class="hit" x="' + (X(i) - bw / 2).toFixed(1) + '" y="' + t + '" width="' + bw.toFixed(1) + '" height="' + (Hh - t - b) + '"><title>' + esc(lab) + '\nNormal : ' + tnd(s.n[i]) + '\nPrudent : ' + tnd(s.p[i]) + '</title></rect>'; });
+  return '<section class="card chart"><div class="t"><h2>' + title + '</h2><span class="sub">' + sub + '</span></div><svg viewBox="0 0 ' + W + ' ' + Hh + '" role="img" aria-label="' + title + ' : solde normal, prudent et matelas">' + g + '</svg></section>';
+}
+
+function tile(l, v, s, color, sm) { return '<div class="tile' + (sm ? ' sm' : '') + '"><span class="l">' + l + '</span><span class="v"' + (color ? ' style="color:' + color + '"' : '') + '>' + v + '</span><span class="s">' + s + '</span></div>'; }
+
+function viewDash(R) {
+  var P = S.params, h = '';
+  var tags = { r: 'Urgent', o: 'À voir', i: 'Info' };
+  h += '<section class="card flush" aria-label="Alertes"><div class="alerts"><h2>Alertes <span class="sub">(' + R.alerts.length + ')</span></h2>' +
+    (R.alerts.length ? R.alerts.map(function (a) { return '<div class="al ' + a.lvl + '"><span class="tag">' + tags[a.lvl] + '</span><span>' + a.txt + '</span></div>'; }).join('') : '<p class="muted" style="margin:0">Aucune alerte.</p>') + '</div></section>';
+  var biat = P.accounts.filter(function (a) { return !a.inTotal; }).map(function (a) { return esc(a.label) + ' ' + fmt(R.start[a.key]); }).join(', ');
+  var aged = R.aging.reduce(function (s, x) { return s + x; }, 0);
+  h += '<section class="tiles" aria-label="Indicateurs">' +
+    tile('Solde total', tnd(R.totalStart), 'Comptes du total' + (biat ? ' · hors total : ' + biat + ' TND' : '')) +
+    tile('Point bas (90 jours)', tnd(R.pbN.v), 'le ' + dmy(R.pbN.d) + ' · prudent : ' + tnd(R.pbP.v) + ' le ' + dm(R.pbP.d), R.pbN.v < R.matelas ? C.re : C.te) +
+    tile('Jours de trésorerie', isFinite(R.jours) ? Math.floor(R.jours) + ' jours' : '—', 'sans aucune entrée · sorties moyennes ' + tnd(R.avgOut) + '/jour') +
+    tile('Montant plaçable 3 mois', tnd(R.reco.sur), 'sur la courbe prudente, après matelas · <button class="lnk" data-go="plac">voir le détail</button>', '#714B67') +
+    tile('Clients échus', tnd(aged), 'dont ' + tnd(R.aging[3]) + ' à plus de ' + P.exclusionClients + ' jours, exclus de la prévision', aged ? C.re : null, 1) +
+    tile('Top 5 clients', Math.round(R.top5Share * 100) + ' %', 'des entrées clients attendues sur 90 jours<br>' + R.top5.map(function (c) { return esc(c.partner); }).join(', '), null, 1) +
+    tile('Fiabilité prévu / réel', S.fiab ? '± ' + S.fiab.pct.toFixed(1).replace('.', ',') + ' %' : '—', S.fiab ? 'écart moyen du ' + dm(S.fiab.from) + ' au ' + dm(S.fiab.to) + ' (photo du lundi)' : 'première mesure 7 jours après la première photo du lundi', null, 1) +
+    tile('Matelas de sécurité', tnd(R.matelas), P.matelasJours + ' jours de sorties moyennes, recalculé à chaque lecture', null, 1) + '</section>';
+  h += '<div class="legend">' +
+    '<span><svg width="28" height="8" aria-hidden="true"><line x1="0" x2="28" y1="4" y2="4" stroke="' + C.te + '" stroke-width="3"/></svg>Prévision normale</span>' +
+    '<span><svg width="28" height="8" aria-hidden="true"><line x1="0" x2="28" y1="4" y2="4" stroke="' + C.or + '" stroke-width="2.5" stroke-dasharray="6 4"/></svg>Scénario prudent</span>' +
+    '<span><svg width="28" height="8" aria-hidden="true"><line x1="0" x2="28" y1="4" y2="4" stroke="' + C.re + '" stroke-width="2" stroke-dasharray="2 3"/></svg>Matelas de sécurité</span>' +
+    '<span><svg width="12" height="12" aria-hidden="true"><circle cx="6" cy="6" r="4.5" fill="#fff" stroke="' + C.te + '" stroke-width="2"/></svg>Point bas</span>' +
+    '<span class="muted" style="margin-left:auto;font-size:12px">Survoler un graphique pour lire les montants.</span></div>';
+  h += '<div class="charts">' + chartSvg('Jour par jour', '60 jours', R.daily, 10, R.matelas) + chartSvg('Semaine par semaine', '13 semaines', R.weekly, 2, R.matelas) + chartSvg('Mois par mois', '12 mois', R.monthly, 2, R.matelas) + '</div>';
+  h += '<section class="card sliders" aria-label="Scénario prudent"><div><h2>Scénario prudent</h2><span class="sub">Recalcule la courbe orange sans toucher aux données.</span></div>' +
+    '<label>Clients en retard de <span class="val">' + R.retard + ' jours</span><input type="range" id="slRetard" min="0" max="60" step="5" value="' + R.retard + '"></label>' +
+    '<label>Traites impayées <span class="val">' + R.impayes + ' %</span><input type="range" id="slImp" min="0" max="20" step="1" value="' + R.impayes + '"></label></section>';
+  var rows = '', sum = { o: 0, s: 0 };
+  P.accounts.forEach(function (a) {
+    var o = R.odooBal[a.key], s = R.start[a.key], ec = R.manualUsed[a.key] ? s - o : 0;
+    var mn = { v: Infinity, i: 0 }; for (var i = 0; i < 31; i++) if (R.N[a.key][i] < mn.v) mn = { v: R.N[a.key][i], i: i };
+    var below = num(a.seuil) && mn.v < num(a.seuil);
+    if (a.inTotal) { sum.o += o; sum.s += s; }
+    rows += '<tr class="' + (a.inTotal ? '' : 'dim') + '"><td><b>' + esc(a.label) + '</b>' + (a.inTotal ? '' : ' <span class="sub">hors total</span>') + '</td><td class="n">' + fmt(o) + '</td><td class="n">' + (R.manualUsed[a.key] ? fmt(s) + '<br><span class="sub">au ' + dm(a.manualDate) + '</span>' : '<span class="muted">—</span>') + '</td><td class="n ' + (Math.abs(ec) > P.alerts.ecartMontant ? 'orange' : '') + '">' + (ec ? (ec > 0 ? '+' : '−') + fmt(Math.abs(ec)) : '—') + '</td><td class="n ' + (below ? 'red' : '') + '">' + (a.inTotal ? fmt(mn.v) + ' le ' + dm(addDays(R.today, mn.i)) : '—') + '</td><td class="n">' + (num(a.seuil) ? fmt(a.seuil) : '—') + '</td></tr>';
+  });
+  h += '<section class="card flush"><div class="ch"><h2>Soldes par compte <span class="sub">en TND</span></h2><span class="sub">Le solde saisi (Paramètres) est prioritaire sur Odoo.</span></div><div class="scroll"><table class="t"><thead><tr><th>Compte</th><th class="n">Solde Odoo</th><th class="n">Solde saisi</th><th class="n">Écart</th><th class="n">Point bas 30 jours</th><th class="n">Seuil</th></tr></thead><tbody>' + rows + '</tbody><tfoot><tr><td>Total</td><td class="n">' + fmt(sum.o) + '</td><td class="n">' + fmt(sum.s) + '</td><td class="n">' + (sum.s - sum.o ? fmt(sum.s - sum.o) : '—') + '</td><td class="n">' + fmt(R.pbN.v) + ' le ' + dm(R.pbN.d) + ' (90 j)</td><td></td></tr></tfoot></table></div></section>';
+  // Prochains mouvements
+  var next = R.flows.filter(function (f) { return f.d < 14 && Math.abs(f.amt) >= 5000 && f.acc && S.params.accounts.some(function (a) { return a.key === f.acc && a.inTotal; }); }).sort(function (a, b) { return a.d - b.d || a.amt - b.amt; }).slice(0, 25);
+  h += '<section class="card flush"><div class="ch"><h2>Principaux mouvements des 14 prochains jours <span class="sub">montants de 5 000 TND et plus</span></h2></div><div class="scroll"><table class="t"><thead><tr><th>Date</th><th>Type</th><th>Tiers / libellé</th><th>Compte</th><th class="n">Entrée</th><th class="n">Sortie</th></tr></thead><tbody>' +
+    (next.length ? next.map(function (f) { return '<tr><td>' + dm(addDays(R.today, f.d)) + '</td><td>' + esc(f.kind) + '</td><td>' + esc(f.partner || '') + ' <span class="sub">' + esc(f.label) + '</span></td><td>' + esc(accLabel(f.acc)) + '</td><td class="n teal">' + (f.amt > 0 ? fmt(f.amt) : '') + '</td><td class="n red">' + (f.amt < 0 ? fmt(-f.amt) : '') + '</td></tr>'; }).join('') : '<tr><td colspan="6" class="muted">Aucun mouvement important.</td></tr>') + '</tbody></table></div></section>';
+  return h;
+}
+function accLabel(k) { var a = S.params.accounts.filter(function (x) { return x.key === k; })[0]; return a ? a.label : k; }
+
+function viewTraites(R) {
+  var P = S.params, today = R.today, td = parseD(today), h = '';
+  var cols = []; for (var m = 0; m < 4; m++) { var d = new Date(Date.UTC(td.getUTCFullYear(), td.getUTCMonth() + m, 1)); cols.push({ y: d.getUTCFullYear(), m: d.getUTCMonth(), label: (m === 0 ? MOIS[d.getUTCMonth()] + ' (reste)' : MOIS[d.getUTCMonth()]) }); }
+  cols.push({ rest: true, label: 'Après' });
+  var traites = R.flows.filter(function (f) { return f.traite; });
+  var colOf = function (f) { var d = parseD(addDays(today, f.d)); for (var i = 0; i < 4; i++) if (d.getUTCFullYear() === cols[i].y && d.getUTCMonth() === cols[i].m) return i; return 4; };
+  var grid = {}; traites.forEach(function (f) { var k = f.acc + '|' + colOf(f); (grid[k] || (grid[k] = [])).push(f); });
+  var accs = P.accounts.filter(function (a) { return traites.some(function (f) { return f.acc === a.key; }); });
+  var rows = accs.map(function (a) {
+    var tot = 0, cnt = 0;
+    return '<tr><td><b>' + esc(a.label) + '</b></td>' + cols.map(function (c, i) {
+      var list = grid[a.key + '|' + i] || [], s = list.reduce(function (x, f) { return x + f.amt; }, 0); tot += s; cnt += list.length;
+      var sel = S.selCell === a.key + '|' + i;
+      return list.length ? '<td class="n' + (sel ? ' sel' : '') + '"><button class="cell" data-cell="' + a.key + '|' + i + '">' + fmt(s) + '<br><span class="sub">' + list.length + ' traites</span></button></td>' : '<td class="n muted">—</td>';
+    }).join('') + '<td class="n"><b>' + fmt(tot) + '</b><br><span class="sub">' + cnt + ' traites</span></td></tr>';
+  }).join('');
+  var foot = '<tr><td>Total</td>' + cols.map(function (c, i) { var s = 0; accs.forEach(function (a) { (grid[a.key + '|' + i] || []).forEach(function (f) { s += f.amt; }); }); return '<td class="n">' + fmt(s) + '</td>'; }).join('') + '<td class="n">' + fmt(traites.reduce(function (s, f) { return s + f.amt; }, 0)) + '</td></tr>';
+  h += '<section class="card flush"><div class="ch"><h2>Portefeuille de traites clients <span class="sub">par banque et mois d\'échéance, en TND</span></h2><span class="sub">Les traites échues non encaissées sont comptées dans le premier mois. Cliquer sur un montant pour le détail.</span></div><div class="scroll"><table class="t"><thead><tr><th>Banque</th>' + cols.map(function (c) { return '<th class="n">' + c.label + '</th>'; }).join('') + '<th class="n">Total</th></tr></thead><tbody>' + (rows || '<tr><td colspan="7" class="muted">Aucune traite en portefeuille.</td></tr>') + '</tbody><tfoot>' + foot + '</tfoot></table></div></section>';
+  if (S.selCell && grid[S.selCell]) {
+    var p2 = S.selCell.split('|'), list = grid[S.selCell].slice().sort(function (a, b) { return a.d - b.d; });
+    h += '<section class="card flush"><div class="ch"><h2>Détail : ' + esc(accLabel(p2[0])) + ', ' + cols[+p2[1]].label + ' <span class="sub">' + list.length + ' traites, ' + tnd(list.reduce(function (s, f) { return s + f.amt; }, 0)) + '</span></h2><button class="btn sec small" data-close="1">Fermer</button></div><div class="scroll"><table class="t"><thead><tr><th>N° traite</th><th>Client</th><th>Échéance</th><th class="n">Montant</th><th>Bordereau</th><th></th></tr></thead><tbody>' +
+      list.map(function (f) { var p = f.src; var late = p.due && p.due < today; return '<tr><td>' + esc(p.number || p.name) + '</td><td>' + esc(p.partner) + '</td><td class="' + (late ? 'red' : '') + '">' + dmy(p.due) + (late ? ' (échue)' : '') + '</td><td class="n">' + fmt(p.amount) + '</td><td class="muted">' + esc(p.bordereau || 'Sans bordereau') + '</td><td><button class="lnk" data-excl="' + p.id + '">Exclure</button></td></tr>'; }).join('') + '</tbody></table></div><p class="note" style="padding:12px 20px">« Sans bordereau » ne veut pas dire « non remise » pour les traites saisies avant le 20/10/2026. « Exclure » retire une traite du calcul (ex. déjà encaissée mais pas rapprochée).</p></section>';
+  }
+  var aged = R.aging.reduce(function (s, x) { return s + x; }, 0) || 1;
+  var age = function (l, v, s, c) { return '<div class="tile sm"><span class="l">' + l + '</span><span class="v"' + (c ? ' style="color:' + c + '"' : '') + '>' + tnd(v) + '</span><span class="s">' + Math.round(v / aged * 100) + ' % · ' + s + '</span></div>'; };
+  h += '<h2 style="margin:8px 0 0;font-size:18px">Clients en retard de paiement <span class="sub" style="font-size:14px">encours échu : ' + tnd(R.aging.reduce(function (s, x) { return s + x; }, 0)) + '</span></h2>';
+  h += '<div class="ages">' + age('0 à 30 jours', R.aging[0], 'attendus sous ' + P.delaiEchus + ' jours') + age('31 à 60 jours', R.aging[1], 'attendus sous ' + P.delaiEchus + ' jours') + age('61 à 90 jours', R.aging[2], 'à relancer en priorité', C.or) + age('Plus de 90 jours', R.aging[3], 'exclus de la prévision', C.re) + '</div>';
+  var top = Object.keys(R.overdueByClient).map(function (k) { return R.overdueByClient[k]; }).sort(function (a, b) { return b.amount - a.amount; }).slice(0, 10);
+  var tr = function (age) { return age <= 30 ? '<span>0-30 j</span>' : age <= 60 ? '<span>31-60 j</span>' : age <= 90 ? '<span class="orange">61-90 j</span>' : '<span class="red">+90 j</span>'; };
+  h += '<section class="card flush"><div class="ch"><h2>Top 10 des retards <span class="sub">en TND</span></h2></div><div class="scroll"><table class="t"><thead><tr><th>#</th><th>Client</th><th class="n">Montant échu</th><th class="n">Plus ancien retard</th><th>Tranche</th><th class="n">Retard moyen appliqué</th></tr></thead><tbody>' +
+    (top.length ? top.map(function (c, i) { return '<tr><td>' + (i + 1) + '</td><td><b>' + esc(c.partner) + '</b></td><td class="n">' + fmt(c.amount) + '</td><td class="n">' + c.maxAge + ' j</td><td>' + tr(c.maxAge) + '</td><td class="n">' + (c.maxAge > P.exclusionClients && c.lag === 0 ? 'exclu' : c.lag + ' j') + '</td></tr>'; }).join('') : '<tr><td colspan="6" class="muted">Aucun client en retard.</td></tr>') + '</tbody></table></div></section>';
+  // Paiements anciens à vérifier
+  var stale = R.stale.slice().sort(function (a, b) { return b.amount - a.amount; });
+  var exc = R.excluded;
+  h += '<section class="card flush"><div class="ch"><h2>Paiements « en cours » à vérifier <span class="sub">plus de ' + P.staleDays + ' jours, non comptés</span></h2><span class="sub">Souvent déjà passés en banque mais pas rapprochés dans Odoo.</span></div><div class="scroll"><table class="t"><thead><tr><th>Paiement</th><th>Tiers</th><th>Mode</th><th>Sens</th><th>Date / échéance</th><th class="n">Montant</th><th></th></tr></thead><tbody>' +
+    (stale.length ? stale.map(function (p) { return '<tr><td>' + esc(p.number || p.name) + '</td><td>' + esc(p.partner) + '</td><td>' + esc(p.method) + '</td><td>' + (p.dir === 'in' ? 'Entrée' : 'Sortie') + '</td><td>' + dmy(p.due || p.date) + '</td><td class="n">' + fmt(p.amount) + '</td><td><button class="lnk" data-incl="' + p.id + '">Compter quand même</button></td></tr>'; }).join('') : '<tr><td colspan="7" class="muted">Aucun.</td></tr>') +
+    exc.map(function (p) { return '<tr class="dim"><td>' + esc(p.number || p.name) + '</td><td>' + esc(p.partner) + '</td><td>' + esc(p.method) + '</td><td>Exclu à la main</td><td>' + dmy(p.due || p.date) + '</td><td class="n">' + fmt(p.amount) + '</td><td><button class="lnk" data-unexcl="' + p.id + '">Réintégrer</button></td></tr>'; }).join('') + '</tbody></table></div></section>';
+  return h;
+}
+
+function viewPlac(R) {
+  var P = S.params, h = '', rc = R.reco;
+  h += '<section class="card reco"><div style="display:flex;flex-direction:column;gap:6px;flex:1 1 320px"><span style="font-size:12px;font-weight:600;color:var(--mu);text-transform:uppercase;letter-spacing:.04em">Recommandation sur 3 mois</span><span class="big">' + tnd(rc.sur) + '</span><span style="line-height:1.5">Montant sûr à placer jusqu\'au ' + dmy(addDays(R.today, 90)) + ', calculé sur le <b>scénario prudent</b> (retard clients ' + R.retard + ' jours, ' + R.impayes + ' % de traites impayées).</span></div>' +
+    '<div class="boxes"><div><span class="muted">Point bas prudent</span><b>' + fmt(R.pbP.v) + '</b><span class="muted">le ' + dmy(R.pbP.d) + '</span></div><div><span class="muted">− Matelas (' + P.matelasJours + ' jours)</span><b>' + fmt(R.matelas) + '</b><span class="muted">sorties moyennes</span></div><div class="hl"><span style="color:#714B67">= Plaçable</span><b style="color:#714B67">' + fmt(rc.sur) + '</b><span class="muted">arrondi à la centaine</span></div></div></section>';
+  var defAcc = P.accounts.filter(function (a) { return a.inTotal && a.key !== 'caisse'; })[0];
+  h += '<section class="card flush"><div class="ch"><h2>Découpage proposé</h2></div><div class="scroll"><table class="t"><thead><tr><th>Type</th><th class="n">Montant</th><th class="n">Durée</th><th>Du</th><th>Au</th><th>Pourquoi</th><th></th></tr></thead><tbody>' +
+    (rc.cat ? '<tr><td><b>Compte à terme</b></td><td class="n">' + fmt(rc.cat.amount) + '</td><td class="n">90 j</td><td>' + dmy(rc.cat.from) + '</td><td>' + dmy(rc.cat.to) + '</td><td>Reste au-dessus du matelas pendant toute la période (minimum 90 jours respecté).</td><td><button class="btn small" data-prefill="cat">Préparer</button></td></tr>'
+      : '<tr class="dim"><td><b>Compte à terme</b></td><td class="n">non proposé</td><td class="n">—</td><td>—</td><td>—</td><td>Le point bas prudent ne dépasse pas le matelas de sécurité sur 90 jours.</td><td></td></tr>') +
+    (rc.cd ? '<tr><td><b>Certificat de dépôt</b></td><td class="n">' + fmt(rc.cd.amount) + '</td><td class="n">' + rc.cd.days + ' j</td><td>' + dmy(rc.cd.from) + '</td><td>' + dmy(rc.cd.to) + '</td><td>' + (rc.cd.amount / 500000) + ' tranche(s) de 500 000 TND ; la courbe prudente reste au-dessus du matelas pendant ' + rc.cd.days + ' jours.</td><td><button class="btn small" data-prefill="cd">Préparer</button></td></tr>'
+      : '<tr class="dim"><td><b>Certificat de dépôt</b></td><td class="n">non proposé</td><td class="n">—</td><td>—</td><td>—</td><td>' + (rc.cat ? 'Après le compte à terme, l\'excédent' : 'L\'excédent') + ' prudent maximal est de ' + tnd(Math.max(0, rc.maxExcess)) + ', sous la tranche de 500 000 TND.</td><td></td></tr>') +
+    '</tbody></table></div><p class="note" style="padding:12px 20px">Règles : compte à terme = tout montant, 90 jours minimum. Certificat de dépôt = tranches de 500 000 TND, durée en multiples de 10 jours, jusqu\'au jour où la courbe prudente repasse sous le matelas. Pas de calcul d\'intérêts.</p></section>';
+  var pls = (P.placements || []).slice().sort(function (a, b) { return a.start < b.start ? 1 : -1; });
+  h += '<section class="card flush"><div class="ch"><h2>Registre des placements <span class="sub">en TND</span></h2></div><div class="scroll"><table class="t"><thead><tr><th>Banque</th><th>Type</th><th>Début</th><th class="n">Montant</th><th class="n">Durée</th><th>Échéance</th><th>Statut</th><th></th></tr></thead><tbody>' +
+    (pls.length ? pls.map(function (p) { var end = addDays(p.start, num(p.days)); var st = end < R.today ? '<span class="muted">Revenu</span>' : p.start > R.today ? '<span class="orange">Prévu</span>' : '<span class="teal">En cours</span> <span class="sub">· retour compté le ' + dm(end) + '</span>'; return '<tr><td><b>' + esc(accLabel(p.account)) + '</b></td><td>' + esc(p.type) + '</td><td>' + dmy(p.start) + '</td><td class="n">' + fmt(p.amount) + '</td><td class="n">' + p.days + ' j</td><td>' + dmy(end) + '</td><td>' + st + '</td><td><button class="lnk" data-delpl="' + esc(p.id) + '">Supprimer</button></td></tr>'; }).join('') : '<tr><td colspan="8" class="muted">Aucun placement enregistré.</td></tr>') + '</tbody></table></div></section>';
+  var accOpts = P.accounts.filter(function (a) { return !a.dormant; }).map(function (a) { return '<option value="' + a.key + '"' + (defAcc && a.key === defAcc.key ? ' selected' : '') + '>' + esc(a.label) + '</option>'; }).join('');
+  h += '<section class="card" style="display:flex;flex-direction:column;gap:16px"><h2>Nouveau placement</h2><form id="plForm" class="formrow">' +
+    '<label class="f">Banque<select class="in" name="account">' + accOpts + '</select></label>' +
+    '<label class="f">Type<select class="in" name="type"><option>Compte à terme</option><option>Certificat de dépôt</option></select></label>' +
+    '<label class="f">Date de début<input class="in" type="date" name="start" value="' + R.today + '" required></label>' +
+    '<label class="f">Montant (TND)<input class="in num" name="amount" inputmode="decimal" required></label>' +
+    '<label class="f">Durée (jours)<input class="in num" name="days" inputmode="numeric" value="90" required></label>' +
+    '<label class="f">Échéance<input class="in" name="end" readonly value="' + dmy(addDays(R.today, 90)) + '"></label>' +
+    '<div style="grid-column:1/-1;display:flex;gap:12px;align-items:center;flex-wrap:wrap"><button class="btn" type="submit">Enregistrer le placement</button><span class="muted" id="plMsg">Le montant sort du compte à la date de début et revient comme une entrée à l\'échéance.</span></div></form></section>';
+  return h;
+}
+
+function viewParam() {
+  var P = S.params, R = S.res, h = '';
+  var inp = function (name, v, cls) { return '<input class="in ' + (cls || 'num') + '" name="' + name + '" value="' + esc(v) + '">'; };
+  var accRows = P.accounts.map(function (a, i) {
+    return '<tr><td><b>' + esc(a.label) + '</b><br><label class="sub"><input type="checkbox" name="acc' + i + '_inTotal"' + (a.inTotal ? ' checked' : '') + '> dans le total</label></td><td class="n">' + fmt(R ? R.odooBal[a.key] : 0) + '</td><td>' + inp('acc' + i + '_manual', a.manual) + '</td><td><input class="in" type="date" name="acc' + i + '_manualDate" value="' + esc(a.manualDate || '') + '"></td><td>' + inp('acc' + i + '_seuil', a.seuil) + '</td></tr>';
+  }).join('');
+  h += '<form id="paramForm" class="col">';
+  var al = [['horizonSeuil', 'Compte sous son seuil : horizon (jours)'], ['grosseSortie', 'Grosse sortie : au-delà de (TND)'], ['grosseSortieJours', 'Grosse sortie : dans les (jours)'], ['fiscalJours', 'Échéance fiscale ou CNSS : prévenir (jours avant)'], ['echuJours', 'Traite ou facture échue non réglée : après (jours)'], ['tauxJours', 'Taux de change Odoo plus ancien que (jours)'], ['ecartMontant', 'Écart solde Odoo / saisi : au-delà de (TND)'], ['ecartJours', 'Solde saisi plus ancien que (jours)'], ['donneesHeures', 'Données non actualisées depuis (heures)']];
+  var accSel = function (name, v) { return '<select class="in" name="' + name + '">' + P.accounts.map(function (a) { return '<option value="' + a.key + '"' + (a.key === v ? ' selected' : '') + '>' + esc(a.label) + '</option>'; }).join('') + '</select>'; };
+  h += '<div class="grid2"><div class="col">' +
+    '<section class="card" style="display:flex;flex-direction:column;gap:14px"><div><h2>Comptes</h2><span class="sub">Solde saisi d\'après l\'e-banking (prioritaire sur Odoo s\'il est rempli ; vider la case pour revenir à Odoo) et seuil d\'alerte, en TND.</span></div><div class="scroll"><table class="t"><thead><tr><th>Compte</th><th class="n">Solde Odoo</th><th>Solde saisi</th><th>Date</th><th>Seuil</th></tr></thead><tbody>' + accRows + '</tbody></table></div>' +
+    '<div class="formrow" style="grid-template-columns:repeat(2,minmax(0,1fr))"><label class="f">Compte des paiements fournisseurs (factures)' + accSel('defaultPay', P.defaultPay) + '</label><label class="f">Compte des encaissements clients (factures)' + accSel('defaultCollect', P.defaultCollect) + '</label></div></section>' +
+    '<section class="card" style="display:flex;flex-direction:column;gap:14px"><div><h2>Devises</h2><span class="sub">Taux lus dans Odoo, majorés de la marge pour les factures import.</span></div><table class="t"><thead><tr><th>Devise</th><th class="n">Taux Odoo</th><th>Date du taux</th><th class="n">Taux utilisé</th></tr></thead><tbody>' +
+    Object.keys((S.raw && S.raw.rates) || {}).map(function (c) { var r = S.raw.rates[c]; var old = diffDays(r.date, S.raw.today) > P.alerts.tauxJours; return '<tr><td><b>' + c + '</b></td><td class="n">' + r.rate.toFixed(4).replace('.', ',') + '</td><td class="' + (old ? 'orange' : '') + '">' + dmy(r.date) + '</td><td class="n">' + (r.rate * (1 + P.margeChange / 100)).toFixed(4).replace('.', ',') + '</td></tr>'; }).join('') +
+    '</tbody></table><label class="f" style="max-width:260px">Marge de sécurité (%)' + inp('margeChange', P.margeChange) + '</label></section>' +
+    '<section class="card" style="display:flex;flex-direction:column;gap:14px"><div><h2>Prévision et placements</h2><span class="sub">Règles de calcul.</span></div><div class="formrow" style="grid-template-columns:repeat(3,minmax(0,1fr))">' +
+    '<label class="f">Matelas (jours de sorties)' + inp('matelasJours', P.matelasJours) + '</label>' +
+    '<label class="f">Retard clients par défaut (jours)' + inp('retardDefaut', P.retardDefaut) + '</label>' +
+    '<label class="f">Traites impayées par défaut (%)' + inp('impayesDefaut', P.impayesDefaut) + '</label>' +
+    '<label class="f">Factures échues : encaissées sous (jours)' + inp('delaiEchus', P.delaiEchus) + '</label>' +
+    '<label class="f">Factures échues exclues au-delà de (jours)' + inp('exclusionClients', P.exclusionClients) + '</label>' +
+    '<label class="f">Paiements « en cours » ignorés après (jours)' + inp('staleDays', P.staleDays) + '</label>' +
+    '</div></section></div><div class="col">' +
+    '<section class="card" style="display:flex;flex-direction:column;gap:14px"><div><h2>Alertes</h2><span class="sub">Seuils validés le 11/12/2026, modifiables ici.</span></div><table class="t"><tbody>' + al.map(function (x) { return '<tr><td>' + x[1] + '</td><td style="width:150px">' + inp('al_' + x[0], P.alerts[x[0]]) + '</td></tr>'; }).join('') + '</tbody></table></section>' +
+    '<section class="card" style="display:flex;flex-direction:column;gap:14px"><div><h2>Accès</h2><span class="sub">Un seul code, le vôtre.</span></div><div class="formrow" style="grid-template-columns:repeat(2,minmax(0,1fr))"><label class="f">Ancien code<input class="in" type="password" id="oldCode" autocomplete="off"></label><label class="f">Nouveau code (6 caractères min.)<input class="in" type="password" id="newCode" autocomplete="off"></label></div><div style="display:flex;gap:12px;flex-wrap:wrap"><button class="btn sec small" type="button" id="chgCode">Changer le code</button><button class="btn sec small" type="button" id="logoutAll">Déconnecter tous les appareils</button></div></section>' +
+    '</div></div>';
+  var fr = { mensuel: 'Mensuel', trimestriel: 'Trimestriel', annuel: 'Annuel', unique: 'Une seule fois' };
+  h += '<section class="card flush"><div class="ch"><h2>Charges récurrentes (hors Odoo)</h2><span class="sub">Saisies une fois, projetées dans la prévision. Montant 0 = ignorée. Trimestriel / annuel : mois séparés par des virgules (ex. 1,4,7,10).</span></div><div class="scroll"><table class="t"><thead><tr><th>Libellé</th><th class="n">Montant (TND)</th><th>Fréquence</th><th>Jour</th><th>Mois</th><th>Date (une fois)</th><th>Compte</th><th>Fiscal</th><th></th></tr></thead><tbody>' +
+    P.recurring.map(function (r, i) {
+      return '<tr><td><input class="in" name="rc' + i + '_label" value="' + esc(r.label) + '"></td><td style="width:130px">' + inp('rc' + i + '_amount', r.amount) + '</td><td><select class="in" name="rc' + i + '_freq">' + Object.keys(fr).map(function (k) { return '<option value="' + k + '"' + (k === r.freq ? ' selected' : '') + '>' + fr[k] + '</option>'; }).join('') + '</select></td><td style="width:80px">' + inp('rc' + i + '_day', r.day) + '</td><td style="width:110px">' + inp('rc' + i + '_months', r.months, '') + '</td><td><input class="in" type="date" name="rc' + i + '_date" value="' + esc(r.date || '') + '"></td><td>' + accSel('rc' + i + '_account', r.account) + '</td><td><input type="checkbox" name="rc' + i + '_fiscal"' + (r.fiscal ? ' checked' : '') + ' aria-label="Échéance fiscale"></td><td><button class="lnk" type="button" data-delrc="' + i + '">Supprimer</button></td></tr>';
+    }).join('') + '</tbody></table></div><div style="padding:12px 20px 16px"><button class="btn sec small" type="button" id="addRc">+ Ajouter une charge</button></div></section>';
+  h += '<div style="display:flex;justify-content:flex-end;gap:12px;align-items:center"><span class="muted" id="saveMsg">' + (P.savedAt ? 'Dernier enregistrement : ' + new Date(P.savedAt).toLocaleString('fr-FR') : '') + '</span><button class="btn" type="submit">Enregistrer les paramètres</button></div></form>';
+  return h;
+}
+
+function readParamForm() {
+  var f = $('#paramForm'), P = clone(S.params), v = function (n) { var el = f.elements[n]; return el ? el.value : ''; }, c = function (n) { var el = f.elements[n]; return !!(el && el.checked); };
+  P.accounts.forEach(function (a, i) { a.inTotal = c('acc' + i + '_inTotal'); a.manual = v('acc' + i + '_manual').trim(); a.manualDate = v('acc' + i + '_manualDate'); a.seuil = num(v('acc' + i + '_seuil')); });
+  P.defaultPay = v('defaultPay'); P.defaultCollect = v('defaultCollect');
+  ['margeChange', 'matelasJours', 'retardDefaut', 'impayesDefaut', 'delaiEchus', 'exclusionClients', 'staleDays'].forEach(function (k) { P[k] = num(v(k), P[k]); });
+  Object.keys(P.alerts).forEach(function (k) { P.alerts[k] = num(v('al_' + k), P.alerts[k]); });
+  P.recurring.forEach(function (r, i) { r.label = v('rc' + i + '_label'); r.amount = num(v('rc' + i + '_amount')); r.freq = v('rc' + i + '_freq'); r.day = num(v('rc' + i + '_day'), 1); r.months = v('rc' + i + '_months'); r.date = v('rc' + i + '_date'); r.account = v('rc' + i + '_account'); r.fiscal = c('rc' + i + '_fiscal'); });
+  return P;
+}
+
+function saveParams(P, msg) {
+  S.params = P; recompute(); render();
+  return api('saveParams', { params: P }).then(function (j) { if (j.ok) { S.params.savedAt = j.savedAt; toast(msg || 'Paramètres enregistrés.'); render(); } else toast(j.error || 'Erreur d\'enregistrement.'); })
+    .catch(function () { toast('Enregistrement impossible : vérifier la connexion.'); });
+}
+
+/* ---------------- Rendu et événements ---------------- */
+function recompute() { if (S.raw) S.res = compute(S.raw, S.params, { retard: S.retard, impayes: S.impayes }); }
+function render() {
+  $$('#nav button').forEach(function (b) { if (b.dataset.tab === S.tab) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
+  $('#readAt').textContent = S.raw ? 'Lecture Odoo : ' + new Date(S.raw.readAt).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }).replace(' ', ' à ') : 'Aucune lecture Odoo';
+  var v = $('#view');
+  if (!S.raw) { v.innerHTML = '<section class="card"><h2>Aucune donnée</h2><p class="muted">Cliquer sur « Actualiser » pour lire Odoo une première fois.</p></section>'; return; }
+  var y = window.scrollY;
+  v.innerHTML = S.tab === 'dash' ? viewDash(S.res) : S.tab === 'traites' ? viewTraites(S.res) : S.tab === 'plac' ? viewPlac(S.res) : viewParam();
+  window.scrollTo(0, y);
+}
+
+document.addEventListener('click', function (e) {
+  var t = e.target.closest('button'); if (!t) return;
+  if (t.dataset.tab) { S.tab = t.dataset.tab; render(); window.scrollTo(0, 0); return; }
+  if (t.dataset.go) { S.tab = t.dataset.go; render(); window.scrollTo(0, 0); return; }
+  if (t.dataset.cell) { S.selCell = S.selCell === t.dataset.cell ? null : t.dataset.cell; render(); return; }
+  if (t.dataset.close) { S.selCell = null; render(); return; }
+  var P;
+  if (t.dataset.excl) { P = clone(S.params); P.excludedPayments = (P.excludedPayments || []).concat([+t.dataset.excl]); saveParams(P, 'Paiement exclu du calcul.'); return; }
+  if (t.dataset.unexcl) { P = clone(S.params); P.excludedPayments = (P.excludedPayments || []).filter(function (x) { return x !== +t.dataset.unexcl; }); saveParams(P, 'Paiement réintégré.'); return; }
+  if (t.dataset.incl) { P = clone(S.params); P.includedStale = (P.includedStale || []).concat([+t.dataset.incl]); saveParams(P, 'Paiement compté dans la prévision.'); return; }
+  if (t.dataset.delpl) { P = clone(S.params); P.placements = P.placements.filter(function (x) { return x.id !== t.dataset.delpl; }); saveParams(P, 'Placement supprimé.'); return; }
+  if (t.dataset.delrc != null && t.dataset.delrc !== undefined) { P = readParamForm(); P.recurring.splice(+t.dataset.delrc, 1); S.params = P; render(); return; }
+  if (t.id === 'addRc') { P = readParamForm(); P.recurring.push({ id: 'r' + Date.now(), label: 'Nouvelle charge', amount: 0, freq: 'mensuel', day: 1, months: '', date: '', account: P.defaultPay, fiscal: false }); S.params = P; render(); return; }
+  if (t.dataset.prefill) {
+    var rc = S.res.reco, x = t.dataset.prefill === 'cat' ? rc.cat : rc.cd, f = $('#plForm');
+    f.elements.type.value = t.dataset.prefill === 'cat' ? 'Compte à terme' : 'Certificat de dépôt';
+    f.elements.amount.value = x.amount; f.elements.days.value = x.days; f.elements.start.value = x.from; updEnd(); f.scrollIntoView({ behavior: 'smooth' }); return;
+  }
+  if (t.id === 'chgCode') { api('changeCode', { oldCode: $('#oldCode').value, newCode: $('#newCode').value }).then(function (j) { toast(j.ok ? 'Code changé. Reconnectez-vous sur vos appareils.' : j.error); if (j.ok) logout(); }); return; }
+  if (t.id === 'logoutAll') { api('logoutAll').then(function () { logout(); }); return; }
+});
+document.addEventListener('input', function (e) {
+  if (e.target.id === 'slRetard') { S.retard = +e.target.value; recompute(); render(); }
+  if (e.target.id === 'slImp') { S.impayes = +e.target.value; recompute(); render(); }
+  if (e.target.form && e.target.form.id === 'plForm') updEnd();
+});
+function updEnd() { var f = $('#plForm'); if (!f) return; var d = num(f.elements.days.value); f.elements.end.value = f.elements.start.value ? dmy(addDays(f.elements.start.value, d)) : ''; }
+document.addEventListener('submit', function (e) {
+  e.preventDefault();
+  if (e.target.id === 'paramForm') { saveParams(readParamForm()); return; }
+  if (e.target.id === 'plForm') {
+    var f = e.target, type = f.elements.type.value, amt = num(f.elements.amount.value), days = num(f.elements.days.value);
+    if (type === 'Compte à terme' && days < 90) { $('#plMsg').textContent = 'Compte à terme : 90 jours minimum.'; return; }
+    if (type === 'Certificat de dépôt' && (amt % 500000 !== 0 || days % 10 !== 0)) { $('#plMsg').textContent = 'Certificat de dépôt : montant par tranches de 500 000 TND et durée en multiples de 10 jours.'; return; }
+    var P = clone(S.params);
+    P.placements = (P.placements || []).concat([{ id: 'p' + Date.now(), account: f.elements.account.value, bank: accLabel(f.elements.account.value), type: type, start: f.elements.start.value, amount: amt, days: days }]);
+    saveParams(P, 'Placement enregistré.');
+  }
+  if (e.target.id === 'loginForm') doLogin();
+});
+
+/* ---------------- Connexion ---------------- */
+function showLogin(msg) { $('#app').classList.add('hidden'); $('#login').classList.remove('hidden'); $('#loginErr').textContent = msg || ''; $('#code').value = ''; $('#code').focus(); }
+function logout() { localStorage.removeItem(TOKEN_KEY); showLogin(''); }
+function doLogin() {
+  var b = $('#loginBtn'); b.disabled = true; $('#loginErr').textContent = '';
+  api('login', { code: $('#code').value }).then(function (j) {
+    b.disabled = false;
+    if (!j.ok) { $('#loginErr').textContent = j.error; return; }
+    localStorage.setItem(TOKEN_KEY, j.token); start();
+  }).catch(function () { b.disabled = false; $('#loginErr').textContent = 'Relais injoignable : vérifier la connexion internet.'; });
+}
+$('#logoutBtn').addEventListener('click', logout);
+$('#refreshBtn').addEventListener('click', function () {
+  $('#loading').classList.remove('hidden');
+  api('refresh').then(function (j) {
+    $('#loading').classList.add('hidden');
+    if (!j.ok) { toast(j.error); return; }
+    S.raw = j.raw; S.photos = j.photos || S.photos; recompute(); render(); computeFiab(); toast('Données Odoo actualisées.');
+  }).catch(function (e) { $('#loading').classList.add('hidden'); if (!/Session/.test(e.message)) toast('Lecture impossible : ' + e.message); });
+});
+
+function start() {
+  $('#login').classList.add('hidden'); $('#app').classList.remove('hidden');
+  if (DEMO) $('#demoTag').classList.remove('hidden');
+  api('data').then(function (j) {
+    if (!j.ok) { toast(j.error); return; }
+    S.raw = j.raw; S.params = merge(DEFAULTS, j.params); S.photos = j.photos || [];
+    S.retard = S.params.retardDefaut; S.impayes = S.params.impayesDefaut;
+    recompute(); render(); if (S.raw) computeFiab();
+  }).catch(function () {});
+}
+
+/* ======================================================================
+   MODE DÉMONSTRATION (aucune donnée réelle)
+   ====================================================================== */
+var demoStore = null;
+function demoRaw(todayStr, seed) {
+  var s = seed || 7; var rnd = function () { s = (s * 16807) % 2147483647; return (s - 1) / 2147483646; };
+  var clients = ['Pâtisserie Démo A', 'Traiteur Démo B', 'Grossiste Démo C', 'Restaurant Démo D', 'Hôtel Démo E', 'Boulangerie Démo F', 'Café Démo G', 'Snack Démo H', 'Glacier Démo I', 'Pizzeria Démo J', 'Épicerie Démo K', 'Supérette Démo L'];
+  var fourn = ['Fournisseur import Démo 1', 'Fournisseur import Démo 2', 'Fabricant local Démo 3', 'Fabricant local Démo 4'];
+  var payments = [], invoices = [], id = 1;
+  for (var i = 0; i < 160; i++) {
+    var due = addDays(todayStr, Math.floor(rnd() * 150) - 12), j = rnd() < 0.55 ? 10 : 17;
+    payments.push({ id: id++, name: 'PAY/' + id, dir: 'in', partnerType: 'customer', amount: Math.round(1500 + rnd() * 14000), partner: clients[Math.floor(rnd() * clients.length)], partnerId: 100 + Math.floor(rnd() * clients.length), journalId: j, method: 'Traite', date: addDays(due, -60), due: due, number: '2026-' + (400 + i), bordereau: rnd() < 0.6 ? 'BV/2026-00' + Math.floor(rnd() * 40) : '', memo: '' });
+  }
+  payments.push({ id: id++, name: 'PAY/OLD1', dir: 'out', partnerType: 'supplier', amount: 76000, partner: fourn[0], partnerId: 201, journalId: 10, method: 'Virement', date: addDays(todayStr, -45), due: null, number: '', bordereau: '', memo: '' });
+  for (i = 0; i < 12; i++) { var d2 = addDays(todayStr, Math.floor(rnd() * 50)); payments.push({ id: id++, name: 'PAY/F' + i, dir: 'out', partnerType: 'supplier', amount: Math.round(8000 + rnd() * 30000), partner: fourn[2 + Math.floor(rnd() * 2)], partnerId: 203, journalId: rnd() < 0.7 ? 10 : 17, method: 'Traite', date: addDays(d2, -60), due: d2, number: 'TF-' + i, bordereau: '', memo: '' }); }
+  for (i = 0; i < 120; i++) { var ci = Math.floor(rnd() * clients.length), dd = addDays(todayStr, Math.floor(rnd() * 100) - 70 - (ci === 3 ? 40 : 0)); invoices.push({ id: id++, name: 'FAC/2026/' + (1000 + i), type: 'out_invoice', partner: clients[ci], partnerId: 100 + ci, date: addDays(dd, -30), due: dd, residual: 0, residualTnd: Math.round(400 + rnd() * 6000), currency: 'TND', ref: '' }); }
+  invoices.forEach(function (m) { m.residual = m.residualTnd; });
+  [[0, 'USD', 42000, 5], [1, 'EUR', 21000, 18], [0, 'USD', 31000, 29], [2, 'TND', 92000, 9], [3, 'TND', 38000, 22]].forEach(function (x) {
+    var rate = x[1] === 'USD' ? 2.95863 : x[1] === 'EUR' ? 3.37608 : 1;
+    invoices.push({ id: id++, name: 'FACT/F/' + id, type: 'in_invoice', partner: fourn[x[0]], partnerId: 200 + x[0], date: addDays(todayStr, -40), due: addDays(todayStr, x[3]), residual: x[2], residualTnd: Math.round(x[2] * rate), currency: x[1], ref: '' });
+  });
+  var journals = [{ id: 10, name: 'ABC siège (TND)', accountId: 1767, balance: 394186 }, { id: 17, name: 'Attijari TND (LAC 101)', accountId: 1874, balance: 221419 }, { id: 9, name: 'CAISSE RECETTES', accountId: 1858, balance: 1236 }, { id: 11, name: 'CAISSE DÉPENSES', accountId: 1772, balance: 2600 }, { id: 6, name: 'BIAT', accountId: 1765, balance: 12888 }, { id: 16, name: 'Carte Technologique BIAT', accountId: 1766, balance: 0 }];
+  var hs = addDays(todayStr, -75), moves = [];
+  for (i = 0; i < 75; i++) { var dday = addDays(hs, i); moves.push({ accountId: 1767, date: dday, amount: Math.round((rnd() - 0.48) * 30000) }); }
+  return { readAt: new Date().toISOString(), today: todayStr, demo: true, journals: journals, history: { start: hs, opening: { 1767: 380000, 1874: 221419, 1858: 1236, 1772: 2600 }, moves: moves }, payments: payments, invoices: invoices,
+    rates: { USD: { rate: 2.95863, date: '2026-07-02' }, EUR: { rate: 3.37608, date: '2026-07-02' } } };
+}
+function demoApi(action, body) {
+  var today = isoD(new Date(Date.UTC(new Date().getFullYear(), new Date().getMonth(), new Date().getDate())));
+  if (!demoStore) {
+    var P = clone(DEFAULTS);
+    P.recurring[0].amount = 58000; P.recurring[2].amount = 41000; P.recurring[1].amount = 19500;
+    P.placements = [{ id: 'p1', account: 'abc', bank: 'ABC siège (TND)', type: 'Compte à terme', start: addDays(today, -57), amount: 150000, days: 90 }];
+    P.accounts[1].manual = '218900'; P.accounts[1].manualDate = today;
+    demoStore = { raw: demoRaw(today), params: P, photos: [addDays(today, -30)] };
+  }
+  var ok = function (o) { return Promise.resolve(Object.assign({ ok: true }, o)); };
+  if (action === 'login') return ok({ token: 'demo', exp: Date.now() + 864e5 });
+  if (action === 'data') return ok({ raw: demoStore.raw, params: demoStore.params, photos: demoStore.photos });
+  if (action === 'refresh') return new Promise(function (r) { setTimeout(function () { demoStore.raw.readAt = new Date().toISOString(); r({ ok: true, raw: demoStore.raw, photos: demoStore.photos }); }, 600); });
+  if (action === 'saveParams') { demoStore.params = clone(body.params); return ok({ savedAt: new Date().toISOString() }); }
+  if (action === 'photo') return ok({ raw: demoRaw(body.date, 7) });
+  if (action === 'changeCode' || action === 'logoutAll') return ok({});
+  return Promise.resolve({ ok: false, error: 'Action inconnue' });
+}
+
+/* ---------------- Démarrage ---------------- */
+if (DEMO || localStorage.getItem(TOKEN_KEY)) start(); else showLogin('');
+})();
