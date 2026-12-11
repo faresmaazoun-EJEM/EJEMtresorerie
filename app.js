@@ -214,26 +214,38 @@ function compute(raw, P, opts) {
   var totalStart = 0; P.accounts.forEach(function (a) { if (a.inTotal) totalStart += start[a.key]; });
 
   // Recommandation de placement
-  var sur = Math.max(0, Math.floor((pbP.v - matelas) / 100) * 100);
-  var L = 0, minE = Infinity, maxE = -Infinity;
-  for (var i = 0; i < H; i++) {
-    var e = totP[i] - sur - matelas;
-    if (i < 90) maxE = Math.max(maxE, e);
-    if (e >= 500000 && L === i) { L++; minE = Math.min(minE, e); }
-  }
-  var cdDays = Math.floor(L / 10) * 10, cdN = cdDays >= 10 ? Math.floor(minE / 500000) : 0;
-  var reco = { sur: sur, cat: sur > 0 ? { amount: sur, days: 90, from: today, to: addDays(today, 90) } : null,
-    cd: cdN >= 1 ? { amount: cdN * 500000, days: cdDays, from: today, to: addDays(today, cdDays) } : null, maxExcess: maxE };
+  // 1) Compte à terme sur un an : point bas prudent des 90 jours − matelas (au-delà de 90 jours, on suppose entrées = sorties).
+  var sur = Math.max(0, Math.floor((pbP.v - matelas) / 1000) * 1000);
+  // 2) Certificats de dépôt : chaque début de mois, l'excédent au-dessus du matelas (après le compte à terme),
+  //    par tranches de 500 000 TND, pour la plus longue durée (multiple de 10 jours) où il reste disponible.
+  var excess = new Float64Array(90), locked = new Float64Array(90), maxE = -Infinity;
+  for (var i = 0; i < 90; i++) { excess[i] = totP[i] - sur - matelas; maxE = Math.max(maxE, excess[i]); }
+  var starts = [0], td0 = parseD(today);
+  for (var mm = 1; mm <= 3; mm++) { var si = idx(isoD(new Date(Date.UTC(td0.getUTCFullYear(), td0.getUTCMonth() + mm, 1)))); if (si < 90) starts.push(si); }
+  var plan = [];
+  starts.forEach(function (st) {
+    var L = 0, mn = Infinity;
+    for (var j = st; j < 90; j++) { var av = excess[j] - locked[j]; if (av < 500000) break; L++; mn = Math.min(mn, av); }
+    var days = Math.floor(L / 10) * 10, n = days >= 10 ? Math.floor(mn / 500000) : 0;
+    var from = addDays(today, st);
+    if (n >= 1) { for (j = st; j < st + days; j++) locked[j] += n * 500000; plan.push({ from: from, amount: n * 500000, days: days, to: addDays(from, days) }); }
+    else plan.push({ from: from, amount: 0, days: 0, why: Math.max(0, excess[st] - locked[st]) });
+  });
+  var reco = { sur: sur, cat: sur > 0 ? { amount: sur, days: 365, from: today, to: addDays(today, 365) } : null,
+    plan: plan, cd: plan[0] && plan[0].amount ? plan[0] : null, maxExcess: maxE };
 
   // Graphiques
-  var daily = { labels: [], n: [], p: [] };
-  for (i = 0; i < 60; i++) { daily.labels.push(dm(addDays(today, i))); daily.n.push(totN[i]); daily.p.push(totP[i]); }
-  var weekly = { labels: [], n: [], p: [] };
-  for (var w = 0; w < 13; w++) { var wi = w * 7 + 6; weekly.labels.push('S' + (w + 1) + ' · ' + dm(addDays(today, wi))); weekly.n.push(totN[wi]); weekly.p.push(totP[wi]); }
-  var monthly = { labels: [], n: [], p: [] }, td = parseD(today);
+  var chAcc = ['abc', 'att'].filter(function (k) { return N[k]; });
+  function newS() { var o = { labels: [], n: [], p: [], acc: {} }; chAcc.forEach(function (k) { o.acc[k] = []; }); return o; }
+  function pushS(o, lab, ix) { o.labels.push(lab); o.n.push(totN[ix]); o.p.push(totP[ix]); chAcc.forEach(function (k) { o.acc[k].push(N[k][ix]); }); }
+  var daily = newS();
+  for (i = 0; i < 60; i++) pushS(daily, dm(addDays(today, i)), i);
+  var weekly = newS();
+  for (var w = 0; w < 13; w++) { var wi = w * 7 + 6; pushS(weekly, 'S' + (w + 1) + ' · ' + dm(addDays(today, wi)), wi); }
+  var monthly = newS(), td = parseD(today);
   for (var m = 0; m < 12; m++) {
     var last = new Date(Date.UTC(td.getUTCFullYear(), td.getUTCMonth() + m + 1, 0)), li = Math.min(H - 1, idx(isoD(last)));
-    monthly.labels.push(MOIS[last.getUTCMonth()]); monthly.n.push(totN[li]); monthly.p.push(totP[li]);
+    pushS(monthly, MOIS[last.getUTCMonth()] + ' ' + String(last.getUTCFullYear()).slice(2), li);
   }
 
   // Entrées clients 90 jours, concentration
@@ -316,64 +328,64 @@ function renderIfDash() { if (S.tab === 'dash' && S.res) render(); }
 /* ======================================================================
    AFFICHAGE
    ====================================================================== */
-var C = { te: '#017E84', or: '#B45309', re: '#B42318', mu: '#5E5E63' };
+var C = { te: '#017E84', or: '#B45309', re: '#B42318', mu: '#5E5E63', abc: '#714B67', att: '#2F6DB5' };
+var ACC_NAME = { abc: 'ABC', att: 'Attijari' };
 
 function chartSvg(title, sub, s, tick, matelas) {
-  var W = 440, Hh = 240, l = 52, r = 10, t = 14, b = 30;
-  var vals = s.n.concat(s.p, [matelas]);
+  var W = 1000, Hh = 300, l = 64, r = 14, t = 14, b = 30;
+  var accK = Object.keys(s.acc || {});
+  var vals = s.n.concat(s.p, [matelas]); accK.forEach(function (k) { vals = vals.concat(s.acc[k]); });
   var lo = Math.min.apply(null, vals), hi = Math.max.apply(null, vals);
   var span = hi - lo || 1; lo -= span * 0.08; hi += span * 0.06;
   var X = function (i) { return l + (W - l - r) * i / (s.n.length - 1); };
   var Y = function (v) { return t + (Hh - t - b) * (1 - (v - lo) / (hi - lo)); };
-  var step = Math.pow(10, Math.floor(Math.log10((hi - lo) / 4))); var k = (hi - lo) / 4 / step; step *= k > 5 ? 10 : k > 2 ? 5 : k > 1 ? 2 : 1;
+  var step = Math.pow(10, Math.floor(Math.log10((hi - lo) / 5))); var k = (hi - lo) / 5 / step; step *= k > 5 ? 10 : k > 2 ? 5 : k > 1 ? 2 : 1;
   var g = '';
   for (var v = Math.ceil(lo / step) * step; v <= hi; v += step) {
     var y = Y(v).toFixed(1);
-    g += '<line x1="' + l + '" x2="' + (W - r) + '" y1="' + y + '" y2="' + y + '" stroke="#EEEEF2"/><text x="' + (l - 6) + '" y="' + (+y + 4) + '" text-anchor="end" font-size="10" fill="' + C.mu + '">' + fmt(v / 1000) + ' k</text>';
+    g += '<line x1="' + l + '" x2="' + (W - r) + '" y1="' + y + '" y2="' + y + '" stroke="' + (Math.abs(v) < step / 2 ? '#C9C9D1' : '#EEEEF2') + '"/><text x="' + (l - 8) + '" y="' + (+y + 4) + '" text-anchor="end" font-size="12" fill="' + C.mu + '">' + fmt(v / 1000) + ' k</text>';
   }
-  s.labels.forEach(function (lab, i) { if (i % tick === 0) g += '<text x="' + X(i).toFixed(1) + '" y="' + (Hh - 10) + '" text-anchor="middle" font-size="10" fill="' + C.mu + '">' + esc(lab.split(' · ').pop()) + '</text>'; });
+  s.labels.forEach(function (lab, i) { if (i % tick === 0) g += '<text x="' + X(i).toFixed(1) + '" y="' + (Hh - 8) + '" text-anchor="middle" font-size="12" fill="' + C.mu + '">' + esc(lab.split(' · ').pop()) + '</text>'; });
   var ym = Y(matelas).toFixed(1);
   g += '<line x1="' + l + '" x2="' + (W - r) + '" y1="' + ym + '" y2="' + ym + '" stroke="' + C.re + '" stroke-width="1.5" stroke-dasharray="2 3"/>';
   var pts = function (a) { return a.map(function (v, i) { return X(i).toFixed(1) + ',' + Y(v).toFixed(1); }).join(' '); };
+  accK.forEach(function (k) { g += '<polyline points="' + pts(s.acc[k]) + '" fill="none" stroke="' + C[k] + '" stroke-width="2"/>'; });
   g += '<polyline points="' + pts(s.p) + '" fill="none" stroke="' + C.or + '" stroke-width="2" stroke-dasharray="6 4"/>';
-  g += '<polyline points="' + pts(s.n) + '" fill="none" stroke="' + C.te + '" stroke-width="2.5"/>';
-  var mi = s.n.indexOf(Math.min.apply(null, s.n)), mp = s.p.indexOf(Math.min.apply(null, s.p));
-  g += '<circle cx="' + X(mi).toFixed(1) + '" cy="' + Y(s.n[mi]).toFixed(1) + '" r="4.5" fill="#fff" stroke="' + C.te + '" stroke-width="2"/>';
-  g += '<circle cx="' + X(mp).toFixed(1) + '" cy="' + Y(s.p[mp]).toFixed(1) + '" r="4.5" fill="#fff" stroke="' + C.or + '" stroke-width="2"/>';
+  g += '<polyline points="' + pts(s.n) + '" fill="none" stroke="' + C.te + '" stroke-width="3"/>';
+  var mi = s.n.indexOf(Math.min.apply(null, s.n));
+  g += '<circle cx="' + X(mi).toFixed(1) + '" cy="' + Y(s.n[mi]).toFixed(1) + '" r="5" fill="#fff" stroke="' + C.te + '" stroke-width="2.5"/>';
   var bw = (W - l - r) / (s.n.length - 1);
-  s.labels.forEach(function (lab, i) { g += '<rect class="hit" x="' + (X(i) - bw / 2).toFixed(1) + '" y="' + t + '" width="' + bw.toFixed(1) + '" height="' + (Hh - t - b) + '"><title>' + esc(lab) + '\nNormal : ' + tnd(s.n[i]) + '\nPrudent : ' + tnd(s.p[i]) + '</title></rect>'; });
-  return '<section class="card chart"><div class="t"><h2>' + title + '</h2><span class="sub">' + sub + '</span></div><svg viewBox="0 0 ' + W + ' ' + Hh + '" role="img" aria-label="' + title + ' : solde normal, prudent et matelas">' + g + '</svg></section>';
+  s.labels.forEach(function (lab, i) { g += '<rect class="hit" x="' + (X(i) - bw / 2).toFixed(1) + '" y="' + t + '" width="' + bw.toFixed(1) + '" height="' + (Hh - t - b) + '"><title>' + esc(lab) + '\nTotal : ' + tnd(s.n[i]) + accK.map(function (k) { return '\n' + ACC_NAME[k] + ' : ' + tnd(s.acc[k][i]); }).join('') + '\nTotal prudent : ' + tnd(s.p[i]) + '</title></rect>'; });
+  return '<section class="card chart"><div class="t"><h2>' + title + '</h2><span class="sub">' + sub + '</span></div><svg viewBox="0 0 ' + W + ' ' + Hh + '" role="img" aria-label="' + title + ' : total, ABC, Attijari, prudent et matelas">' + g + '</svg></section>';
 }
 
 function tile(l, v, s, color, sm) { return '<div class="tile' + (sm ? ' sm' : '') + '"><span class="l">' + l + '</span><span class="v"' + (color ? ' style="color:' + color + '"' : '') + '>' + v + '</span><span class="s">' + s + '</span></div>'; }
 
 function viewDash(R) {
   var ALS = (S.noCode ? [{ lvl: 'r', txt: '<b>Aucun code d\'accès défini</b> : la page est ouverte à quiconque a le lien. Choisir un code dans « Paramètres », rubrique Accès.' }] : []).concat(R.alerts);
-  var P = S.params, h = '';
+  var P = S.params, h = '', side = '';
   var tags = { r: 'Urgent', o: 'À voir', i: 'Info' };
-  h += '<section class="card flush" aria-label="Alertes"><div class="alerts"><h2>Alertes <span class="sub">(' + ALS.length + ')</span></h2>' +
-    (ALS.length ? ALS.map(function (a) { return '<div class="al ' + a.lvl + '"><span class="tag">' + tags[a.lvl] + '</span><span>' + a.txt + '</span></div>'; }).join('') : '<p class="muted" style="margin:0">Aucune alerte.</p>') + '</div></section>';
-  var biat = P.accounts.filter(function (a) { return !a.inTotal; }).map(function (a) { return esc(a.label) + ' ' + fmt(R.start[a.key]); }).join(', ');
-  var aged = R.aging.reduce(function (s, x) { return s + x; }, 0);
-  h += '<section class="tiles" aria-label="Indicateurs">' +
-    tile('Solde total', tnd(R.totalStart), 'Comptes du total' + (biat ? ' · hors total : ' + biat + ' TND' : '')) +
-    tile('Point bas (90 jours)', tnd(R.pbN.v), 'le ' + dmy(R.pbN.d) + ' · prudent : ' + tnd(R.pbP.v) + ' le ' + dm(R.pbP.d), R.pbN.v < R.matelas ? C.re : C.te) +
-    tile('Jours de trésorerie', isFinite(R.jours) ? Math.floor(R.jours) + ' jours' : '—', 'sans aucune entrée · sorties moyennes ' + tnd(R.avgOut) + '/jour') +
-    tile('Montant plaçable 3 mois', tnd(R.reco.sur), 'sur la courbe prudente, après matelas · <button class="lnk" data-go="plac">voir le détail</button>', '#714B67') +
-    tile('Clients échus', tnd(aged), 'dont ' + tnd(R.aging[3]) + ' à plus de ' + P.exclusionClients + ' jours, exclus de la prévision', aged ? C.re : null, 1) +
-    tile('Top 5 clients', Math.round(R.top5Share * 100) + ' %', 'des entrées clients attendues sur 90 jours<br>' + R.top5.map(function (c) { return esc(c.partner); }).join(', '), null, 1) +
-    tile('Fiabilité prévu / réel', S.fiab ? '± ' + S.fiab.pct.toFixed(1).replace('.', ',') + ' %' : '—', S.fiab ? 'écart moyen du ' + dm(S.fiab.from) + ' au ' + dm(S.fiab.to) + ' (photo du lundi)' : 'première mesure 7 jours après la première photo du lundi', null, 1) +
-    tile('Matelas de sécurité', tnd(R.matelas), P.matelasJours + ' jours de sorties moyennes, recalculé à chaque lecture', null, 1) + '</section>';
-  h += '<div class="legend">' +
-    '<span><svg width="28" height="8" aria-hidden="true"><line x1="0" x2="28" y1="4" y2="4" stroke="' + C.te + '" stroke-width="3"/></svg>Prévision normale</span>' +
-    '<span><svg width="28" height="8" aria-hidden="true"><line x1="0" x2="28" y1="4" y2="4" stroke="' + C.or + '" stroke-width="2.5" stroke-dasharray="6 4"/></svg>Scénario prudent</span>' +
-    '<span><svg width="28" height="8" aria-hidden="true"><line x1="0" x2="28" y1="4" y2="4" stroke="' + C.re + '" stroke-width="2" stroke-dasharray="2 3"/></svg>Matelas de sécurité</span>' +
-    '<span><svg width="12" height="12" aria-hidden="true"><circle cx="6" cy="6" r="4.5" fill="#fff" stroke="' + C.te + '" stroke-width="2"/></svg>Point bas</span>' +
+  var li = function (c, d, txt) { return '<span><svg width="26" height="8" aria-hidden="true"><line x1="0" x2="26" y1="4" y2="4" stroke="' + c + '" stroke-width="3"' + (d ? ' stroke-dasharray="' + d + '"' : '') + '/></svg>' + txt + '</span>'; };
+  h += '<div class="legend">' + li(C.te, '', '<b>Total</b>') + li(C.abc, '', 'ABC') + li(C.att, '', 'Attijari') + li(C.or, '6 4', 'Total prudent') + li(C.re, '2 3', 'Matelas de sécurité') +
     '<span class="muted" style="margin-left:auto;font-size:12px">Survoler un graphique pour lire les montants.</span></div>';
-  h += '<div class="charts">' + chartSvg('Jour par jour', '60 jours', R.daily, 10, R.matelas) + chartSvg('Semaine par semaine', '13 semaines', R.weekly, 2, R.matelas) + chartSvg('Mois par mois', '12 mois', R.monthly, 2, R.matelas) + '</div>';
+  h += chartSvg('Jour par jour', '60 prochains jours', R.daily, 5, R.matelas) + chartSvg('Semaine par semaine', '13 semaines', R.weekly, 1, R.matelas) + chartSvg('Mois par mois', '12 mois, fin de mois', R.monthly, 1, R.matelas);
   h += '<section class="card sliders" aria-label="Scénario prudent"><div><h2>Scénario prudent</h2><span class="sub">Recalcule la courbe orange sans toucher aux données.</span></div>' +
     '<label>Clients en retard de <span class="val">' + R.retard + ' jours</span><input type="range" id="slRetard" min="0" max="60" step="5" value="' + R.retard + '"></label>' +
     '<label>Traites impayées <span class="val">' + R.impayes + ' %</span><input type="range" id="slImp" min="0" max="20" step="1" value="' + R.impayes + '"></label></section>';
+  // Colonne de droite : placement du mois, chiffres clés, alertes
+  var rc = R.reco, cd = rc.plan[0];
+  side += '<section class="card place"><span class="l">À placer ce mois</span>' +
+    '<div class="pl"><b>' + (rc.sur ? tnd(rc.sur) : '0 TND') + '</b><span>compte à terme, 1 an</span></div>' +
+    '<div class="pl"><b>' + (cd && cd.amount ? tnd(cd.amount) : '0 TND') + '</b><span>' + (cd && cd.amount ? 'certificat de dépôt, ' + cd.days + ' jours (jusqu\'au ' + dm(cd.to) + ')' : 'certificat de dépôt : pas de tranche de 500 000 TND libre') + '</span></div>' +
+    '<button class="lnk" data-go="plac">Voir le plan des 3 mois</button></section>';
+  var kpi = function (l, v, s, c) { return '<div class="kpi"><span class="l">' + l + '</span><b' + (c ? ' style="color:' + c + '"' : '') + '>' + v + '</b><span class="s">' + s + '</span></div>'; };
+  side += '<section class="card kpis">' +
+    kpi('Solde total', tnd(R.totalStart), 'ABC ' + fmt(R.start.abc) + ' · Attijari ' + fmt(R.start.att)) +
+    kpi('Point bas 90 jours', tnd(R.pbN.v), 'le ' + dmy(R.pbN.d) + ' · prudent ' + fmt(R.pbP.v), R.pbN.v < R.matelas ? C.re : C.te) +
+    kpi('Matelas de sécurité', tnd(R.matelas), P.matelasJours + ' jours de sorties moyennes') +
+    kpi('Jours de trésorerie', isFinite(R.jours) ? Math.floor(R.jours) + ' jours' : '—', 'sans aucune entrée') + '</section>';
+  side += '<section class="card flush" aria-label="Alertes"><div class="alerts"><h2>Alertes <span class="sub">(' + ALS.length + ')</span></h2>' +
+    (ALS.length ? ALS.map(function (a) { return '<div class="al ' + a.lvl + '"><span class="tag">' + tags[a.lvl] + '</span><span>' + a.txt + '</span></div>'; }).join('') : '<p class="muted" style="margin:0">Aucune alerte.</p>') + '</div></section>';
   var rows = '', sum = { o: 0, s: 0 };
   P.accounts.forEach(function (a) {
     var o = R.odooBal[a.key], s = R.start[a.key], ec = R.manualUsed[a.key] ? s - o : 0;
@@ -387,7 +399,7 @@ function viewDash(R) {
   var next = R.flows.filter(function (f) { return f.d < 14 && Math.abs(f.amt) >= 5000 && f.acc && S.params.accounts.some(function (a) { return a.key === f.acc && a.inTotal; }); }).sort(function (a, b) { return a.d - b.d || a.amt - b.amt; }).slice(0, 25);
   h += '<section class="card flush"><div class="ch"><h2>Principaux mouvements des 14 prochains jours <span class="sub">montants de 5 000 TND et plus</span></h2></div><div class="scroll"><table class="t"><thead><tr><th>Date</th><th>Type</th><th>Tiers / libellé</th><th>Compte</th><th class="n">Entrée</th><th class="n">Sortie</th></tr></thead><tbody>' +
     (next.length ? next.map(function (f) { return '<tr><td>' + dm(addDays(R.today, f.d)) + '</td><td>' + esc(f.kind) + '</td><td>' + esc(f.partner || '') + ' <span class="sub">' + esc(f.label) + '</span></td><td>' + esc(accLabel(f.acc)) + '</td><td class="n teal">' + (f.amt > 0 ? fmt(f.amt) : '') + '</td><td class="n red">' + (f.amt < 0 ? fmt(-f.amt) : '') + '</td></tr>'; }).join('') : '<tr><td colspan="6" class="muted">Aucun mouvement important.</td></tr>') + '</tbody></table></div></section>';
-  return h;
+  return '<div class="dash"><div class="center">' + h + '</div><aside class="side">' + side + '</aside></div>';
 }
 function accLabel(k) { var a = S.params.accounts.filter(function (x) { return x.key === k; })[0]; return a ? a.label : k; }
 
@@ -437,15 +449,18 @@ function viewTraites(R) {
 
 function viewPlac(R) {
   var P = S.params, h = '', rc = R.reco;
-  h += '<section class="card reco"><div style="display:flex;flex-direction:column;gap:6px;flex:1 1 320px"><span style="font-size:12px;font-weight:600;color:var(--mu);text-transform:uppercase;letter-spacing:.04em">Recommandation sur 3 mois</span><span class="big">' + tnd(rc.sur) + '</span><span style="line-height:1.5">Montant sûr à placer jusqu\'au ' + dmy(addDays(R.today, 90)) + ', calculé sur le <b>scénario prudent</b> (retard clients ' + R.retard + ' jours, ' + R.impayes + ' % de traites impayées).</span></div>' +
-    '<div class="boxes"><div><span class="muted">Point bas prudent</span><b>' + fmt(R.pbP.v) + '</b><span class="muted">le ' + dmy(R.pbP.d) + '</span></div><div><span class="muted">− Matelas (' + P.matelasJours + ' jours)</span><b>' + fmt(R.matelas) + '</b><span class="muted">sorties moyennes</span></div><div class="hl"><span style="color:#714B67">= Plaçable</span><b style="color:#714B67">' + fmt(rc.sur) + '</b><span class="muted">arrondi à la centaine</span></div></div></section>';
+  h += '<section class="card reco"><div style="display:flex;flex-direction:column;gap:6px;flex:1 1 320px"><span style="font-size:12px;font-weight:600;color:var(--mu);text-transform:uppercase;letter-spacing:.04em">Placement sur un an (compte à terme)</span><span class="big">' + tnd(rc.sur) + '</span><span style="line-height:1.5">Montant qui peut rester placé un an en gardant le matelas, calculé sur le <b>scénario prudent</b> (retard clients ' + R.retard + ' jours, ' + R.impayes + ' % de traites impayées). Au-delà de 3 mois, on suppose que les entrées couvrent les sorties.</span></div>' +
+    '<div class="boxes"><div><span class="muted">Point bas prudent (90 j)</span><b>' + fmt(R.pbP.v) + '</b><span class="muted">le ' + dmy(R.pbP.d) + '</span></div><div><span class="muted">− Matelas (' + P.matelasJours + ' jours)</span><b>' + fmt(R.matelas) + '</b><span class="muted">sorties moyennes</span></div><div class="hl"><span style="color:#714B67">= Sur un an</span><b style="color:#714B67">' + fmt(rc.sur) + '</b><span class="muted">arrondi au millier</span></div></div></section>';
   var defAcc = P.accounts.filter(function (a) { return a.inTotal && a.key !== 'caisse'; })[0];
-  h += '<section class="card flush"><div class="ch"><h2>Découpage proposé</h2></div><div class="scroll"><table class="t"><thead><tr><th>Type</th><th class="n">Montant</th><th class="n">Durée</th><th>Du</th><th>Au</th><th>Pourquoi</th><th></th></tr></thead><tbody>' +
-    (rc.cat ? '<tr><td><b>Compte à terme</b></td><td class="n">' + fmt(rc.cat.amount) + '</td><td class="n">90 j</td><td>' + dmy(rc.cat.from) + '</td><td>' + dmy(rc.cat.to) + '</td><td>Reste au-dessus du matelas pendant toute la période (minimum 90 jours respecté).</td><td><button class="btn small" data-prefill="cat">Préparer</button></td></tr>'
-      : '<tr class="dim"><td><b>Compte à terme</b></td><td class="n">non proposé</td><td class="n">—</td><td>—</td><td>—</td><td>Le point bas prudent ne dépasse pas le matelas de sécurité sur 90 jours.</td><td></td></tr>') +
-    (rc.cd ? '<tr><td><b>Certificat de dépôt</b></td><td class="n">' + fmt(rc.cd.amount) + '</td><td class="n">' + rc.cd.days + ' j</td><td>' + dmy(rc.cd.from) + '</td><td>' + dmy(rc.cd.to) + '</td><td>' + (rc.cd.amount / 500000) + ' tranche(s) de 500 000 TND ; la courbe prudente reste au-dessus du matelas pendant ' + rc.cd.days + ' jours.</td><td><button class="btn small" data-prefill="cd">Préparer</button></td></tr>'
-      : '<tr class="dim"><td><b>Certificat de dépôt</b></td><td class="n">non proposé</td><td class="n">—</td><td>—</td><td>—</td><td>' + (rc.cat ? 'Après le compte à terme, l\'excédent' : 'L\'excédent') + ' prudent maximal est de ' + tnd(Math.max(0, rc.maxExcess)) + ', sous la tranche de 500 000 TND.</td><td></td></tr>') +
-    '</tbody></table></div><p class="note" style="padding:12px 20px">Règles : compte à terme = tout montant, 90 jours minimum. Certificat de dépôt = tranches de 500 000 TND, durée en multiples de 10 jours, jusqu\'au jour où la courbe prudente repasse sous le matelas. Pas de calcul d\'intérêts.</p></section>';
+  h += '<section class="card flush"><div class="ch"><h2>Plan mois par mois <span class="sub">à refaire après chaque « Actualiser »</span></h2></div><div class="scroll"><table class="t"><thead><tr><th>Quand</th><th>Type</th><th class="n">Montant</th><th class="n">Durée</th><th>Retour le</th><th>Pourquoi</th><th></th></tr></thead><tbody>' +
+    (rc.cat ? '<tr><td><b>Maintenant</b></td><td><b>Compte à terme</b></td><td class="n">' + fmt(rc.cat.amount) + '</td><td class="n">365 j</td><td>' + dmy(rc.cat.to) + '</td><td>Placement de fond : la trésorerie reste au-dessus du matelas.</td><td><button class="btn small" data-prefill="cat">Préparer</button></td></tr>'
+      : '<tr class="dim"><td><b>Maintenant</b></td><td><b>Compte à terme</b></td><td class="n">0</td><td class="n">—</td><td>—</td><td>Le point bas prudent ne dépasse pas le matelas de sécurité.</td><td></td></tr>') +
+    rc.plan.map(function (x, i) {
+      var when = i === 0 ? 'Maintenant' : 'Début ' + MOIS[parseD(x.from).getUTCMonth()];
+      return x.amount ? '<tr><td><b>' + when + '</b> <span class="sub">' + dm(x.from) + '</span></td><td><b>Certificat de dépôt</b></td><td class="n">' + fmt(x.amount) + '</td><td class="n">' + x.days + ' j</td><td>' + dmy(x.to) + '</td><td>' + (x.amount / 500000) + ' tranche(s) de 500 000 TND libres pendant ' + x.days + ' jours sur la courbe prudente.</td><td><button class="btn small" data-prefill="cd' + i + '">Préparer</button></td></tr>'
+        : '<tr class="dim"><td><b>' + when + '</b> <span class="sub">' + dm(x.from) + '</span></td><td>Certificat de dépôt</td><td class="n">0</td><td class="n">—</td><td>—</td><td>Excédent libre ' + tnd(x.why) + ' : moins d\'une tranche de 500 000 TND.</td><td></td></tr>';
+    }).join('') +
+    '</tbody></table></div><p class="note" style="padding:12px 20px">Règles : compte à terme = tout montant, 1 an. Certificat de dépôt = multiples de 500 000 TND, durée en multiples de 10 jours, calculé chaque début de mois sur l\'excédent prudent au-dessus du matelas, après le compte à terme et les certificats déjà proposés. Pas de calcul d\'intérêts.</p></section>';
   var pls = (P.placements || []).slice().sort(function (a, b) { return a.start < b.start ? 1 : -1; });
   h += '<section class="card flush"><div class="ch"><h2>Registre des placements <span class="sub">en TND</span></h2></div><div class="scroll"><table class="t"><thead><tr><th>Banque</th><th>Type</th><th>Début</th><th class="n">Montant</th><th class="n">Durée</th><th>Échéance</th><th>Statut</th><th></th></tr></thead><tbody>' +
     (pls.length ? pls.map(function (p) { var end = addDays(p.start, num(p.days)); var st = end < R.today ? '<span class="muted">Revenu</span>' : p.start > R.today ? '<span class="orange">Prévu</span>' : '<span class="teal">En cours</span> <span class="sub">· retour compté le ' + dm(end) + '</span>'; return '<tr><td><b>' + esc(accLabel(p.account)) + '</b></td><td>' + esc(p.type) + '</td><td>' + dmy(p.start) + '</td><td class="n">' + fmt(p.amount) + '</td><td class="n">' + p.days + ' j</td><td>' + dmy(end) + '</td><td>' + st + '</td><td><button class="lnk" data-delpl="' + esc(p.id) + '">Supprimer</button></td></tr>'; }).join('') : '<tr><td colspan="8" class="muted">Aucun placement enregistré.</td></tr>') + '</tbody></table></div></section>';
@@ -455,8 +470,8 @@ function viewPlac(R) {
     '<label class="f">Type<select class="in" name="type"><option>Compte à terme</option><option>Certificat de dépôt</option></select></label>' +
     '<label class="f">Date de début<input class="in" type="date" name="start" value="' + R.today + '" required></label>' +
     '<label class="f">Montant (TND)<input class="in num" name="amount" inputmode="decimal" required></label>' +
-    '<label class="f">Durée (jours)<input class="in num" name="days" inputmode="numeric" value="90" required></label>' +
-    '<label class="f">Échéance<input class="in" name="end" readonly value="' + dmy(addDays(R.today, 90)) + '"></label>' +
+    '<label class="f">Durée (jours)<input class="in num" name="days" inputmode="numeric" value="365" required></label>' +
+    '<label class="f">Échéance<input class="in" name="end" readonly value="' + dmy(addDays(R.today, 365)) + '"></label>' +
     '<div style="grid-column:1/-1;display:flex;gap:12px;align-items:center;flex-wrap:wrap"><button class="btn" type="submit">Enregistrer le placement</button><span class="muted" id="plMsg">Le montant sort du compte à la date de début et revient comme une entrée à l\'échéance.</span></div></form></section>';
   return h;
 }
@@ -538,7 +553,7 @@ document.addEventListener('click', function (e) {
   if (t.dataset.delrc != null && t.dataset.delrc !== undefined) { P = readParamForm(); P.recurring.splice(+t.dataset.delrc, 1); S.params = P; render(); return; }
   if (t.id === 'addRc') { P = readParamForm(); P.recurring.push({ id: 'r' + Date.now(), label: 'Nouvelle charge', amount: 0, freq: 'mensuel', day: 1, months: '', date: '', account: P.defaultPay, fiscal: false }); S.params = P; render(); return; }
   if (t.dataset.prefill) {
-    var rc = S.res.reco, x = t.dataset.prefill === 'cat' ? rc.cat : rc.cd, f = $('#plForm');
+    var rc = S.res.reco, x = t.dataset.prefill === 'cat' ? rc.cat : rc.plan[+t.dataset.prefill.slice(2)], f = $('#plForm');
     f.elements.type.value = t.dataset.prefill === 'cat' ? 'Compte à terme' : 'Certificat de dépôt';
     f.elements.amount.value = x.amount; f.elements.days.value = x.days; f.elements.start.value = x.from; updEnd(); f.scrollIntoView({ behavior: 'smooth' }); return;
   }
