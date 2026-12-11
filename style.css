@@ -40,7 +40,8 @@ nav button[aria-current=page]{background:var(--pr-l);color:var(--pr);font-weight
 main{padding:24px 28px 64px;display:flex;flex-direction:column;gap:20px;min-width:0}
 .dash{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:20px;align-items:start}
 .dash .center{display:flex;flex-direction:column;gap:20px;min-width:0}
-.dash .side{display:flex;flex-direction:column;gap:16px;position:sticky;top:24px;max-height:calc(100vh - 48px);overflow-y:auto}
+.dash .side{display:flex;flex-direction:column;gap:16px}
+.dash .side>*{flex:none}
 .place{display:flex;flex-direction:column;gap:12px;background:var(--pr-l);border-color:#E4D6E0}
 .place .l,.kpi .l{font-size:12px;font-weight:600;color:var(--mu);text-transform:uppercase;letter-spacing:.04em}
 .place .pl{display:flex;flex-direction:column;gap:2px}
