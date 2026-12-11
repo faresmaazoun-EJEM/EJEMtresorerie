@@ -127,3 +127,6 @@ table.t{width:100%;border-collapse:separate;border-spacing:0;font-size:14px}
 .chart svg .mk{cursor:help}
 .t.mini{font-size:13px}.t.mini td{padding:7px 4px}
 .chart .t b{font-weight:700}
+.def summary{cursor:pointer;color:var(--pr);font-weight:600;font-size:13px}.def{grid-column:1/-1;font-size:13px;line-height:1.5}.def p{margin:8px 0 0}
+.simres{display:flex;flex-direction:column;gap:10px;border-color:#E4D6E0}
+.simck{width:18px;height:18px;accent-color:var(--pr)}
