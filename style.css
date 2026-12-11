@@ -125,3 +125,5 @@ table.t{width:100%;border-collapse:separate;border-spacing:0;font-size:14px}
 .alerts details[open] summary{margin-bottom:8px}
 .alerts details .al{margin-bottom:8px}
 .chart svg .mk{cursor:help}
+.t.mini{font-size:13px}.t.mini td{padding:7px 4px}
+.chart .t b{font-weight:700}
