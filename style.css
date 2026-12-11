@@ -44,7 +44,7 @@ main{padding:24px 28px 64px;display:flex;flex-direction:column;gap:20px;min-widt
 .place{display:flex;flex-direction:column;gap:12px;background:var(--pr-l);border-color:#E4D6E0}
 .place .l,.kpi .l{font-size:12px;font-weight:600;color:var(--mu);text-transform:uppercase;letter-spacing:.04em}
 .place .pl{display:flex;flex-direction:column;gap:2px}
-.place .pl b{font-size:24px;color:var(--pr);font-variant-numeric:tabular-nums}
+.place .pl b{color:var(--pr);font-variant-numeric:tabular-nums}
 .place .pl span{font-size:13px;color:#3A3A3F}
 .kpis{display:grid;grid-template-columns:1fr 1fr;gap:14px 16px;padding:16px 18px}
 .kpi{display:flex;flex-direction:column;gap:2px;min-width:0}
@@ -111,3 +111,17 @@ table.t{width:100%;border-collapse:separate;border-spacing:0;font-size:14px}
 .toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:var(--tx);color:#fff;padding:12px 20px;border-radius:12px;font-weight:600;z-index:20}
 .loading{position:fixed;inset:0;background:rgba(245,245,247,.7);display:flex;align-items:center;justify-content:center;z-index:30;font-weight:600;font-size:16px}
 @media (max-width:1200px){.dash{grid-template-columns:1fr}.dash .side{position:static;max-height:none}.tiles,.ages{grid-template-columns:repeat(2,minmax(0,1fr))}.grid2{grid-template-columns:1fr}.formrow{grid-template-columns:repeat(2,minmax(0,1fr))}}
+/* v2 : sélecteur de vue, alertes repliées */
+.toolbar{display:flex;flex-wrap:wrap;gap:16px 24px;align-items:center}
+.seg{display:inline-flex;background:#fff;border:1px solid var(--bo);border-radius:12px;padding:4px;gap:4px}
+.seg button{all:unset;cursor:pointer;padding:8px 18px;border-radius:9px;font-weight:600;color:#3A3A3F}
+.seg button:hover{background:#F5F5F7}
+.seg button[aria-pressed=true]{background:var(--pr);color:#fff}
+.place .pl{display:block;font-size:15px;line-height:1.45;color:var(--tx)}
+.place .pl b{font-size:18px}
+.place .s{font-size:13px;color:var(--mu)}
+.alerts details{display:flex;flex-direction:column;gap:8px}
+.alerts summary{cursor:pointer;font-weight:600;color:var(--pr);font-size:13px;padding:4px 0}
+.alerts details[open] summary{margin-bottom:8px}
+.alerts details .al{margin-bottom:8px}
+.chart svg .mk{cursor:help}
