@@ -478,15 +478,17 @@ function viewDash(R) {
   var nxt = rc.plan.filter(function (x, i) { return i > 0 && x.amount; })[0];
   var nm = { total: 'Total', abc: 'ABC', att: 'Attijari' };
   var inj = R.injects || [];
-  side += '<section class="card need"><span class="l">Fonds à injecter</span>' + (inj.length ? inj.map(function (x) {
+  side += '<section class="card need"><span class="l">Besoin de fonds sur 90 jours</span>' + (inj.length ? inj.map(function (x) {
     var tot = x.inv.reduce(function (s2, v) { return s2 + v.amt; }, 0);
-    return '<div class="big">Injecte <b>' + tnd(x.amount) + '</b> sur <b>' + nm[x.acc] + '</b> avant le <b>' + dmy(x.before) + '</b>' + (x.inv.length ? ' si tu veux payer ces factures fournisseurs à leur échéance :' : '.') + '</div>' +
+    var tr = Math.min(x.spare, x.amount), fresh = x.amount - tr;
+    return '<div class="big">Pour payer ces factures fournisseurs à leur échéance, il manque <b>' + tnd(x.amount) + '</b> sur <b>' + nm[x.acc] + '</b> avant le <b>' + dmy(x.before) + '</b> :</div>' +
+      (tr ? '<div class="pl"><b>1. Virement interne</b> ' + nm[x.other] + ' → ' + nm[x.acc] + ' : <b>' + tnd(tr) + '</b> avant le ' + dmy(x.before) + ' (' + nm[x.other] + ' reste au-dessus de 0).</div>' : '') +
+      (fresh ? '<div class="pl red"><b>' + (tr ? '2. ' : '') + 'Argent frais à injecter</b> sur ' + nm[x.acc] + ' : <b>' + tnd(fresh) + '</b> avant le ' + dmy(x.before) + '.</div>' : '<div class="pl teal">Pas d\'argent frais nécessaire.</div>') +
       (x.inv.length ? '<table class="t mini"><thead><tr><th>Fournisseur</th><th>Échéance</th><th class="n">Montant</th></tr></thead><tbody>' +
         x.inv.map(function (v) { var late = v.due && v.due < R.today; return '<tr><td>' + esc(v.partner) + (v.n > 1 ? ' <span class="sub">(' + v.n + ' fact.)</span>' : '') + '</td><td class="' + (late ? 'red' : '') + '">' + (late ? 'échue' : dm(v.due)) + '</td><td class="n">' + fmt(v.amt) + '</td></tr>'; }).join('') +
         '<tr><td><b>Total</b></td><td></td><td class="n"><b>' + fmt(tot) + '</b></td></tr></tbody></table>' : '') +
       '<span class="s">Les traites émises et reçues sont déjà comptées (non listées).</span>' +
-      (x.later ? '<div class="pl teal">Sinon : paie ces factures à partir du <b>' + dmy(x.later) + '</b>, rien à injecter.</div>' : '') +
-      (x.spare ? '<div class="pl">Ou vire jusqu\'à <b>' + tnd(Math.min(x.spare, x.amount)) + '</b> depuis ' + nm[x.other] + ' (qui reste au-dessus de 0).</div>' : '') +
+      (x.later ? '<div class="pl teal">Ou bien : paie ces factures à partir du <b>' + dmy(x.later) + '</b>, ni virement ni injection.</div>' : '') +
       (x.onlyPrudent ? '<span class="s">Calcul en scénario prudent (clients payés ' + R.retard + ' jours en retard, ' + R.impayes + ' % d\'impayés). Si les clients paient à l\'heure : rien à injecter.</span>' : '');
   }).join('<hr>') : '<div class="pl teal">Rien à injecter : aucun compte ne passe sous 0 sur 90 jours, même en prudent.</div>') + '</section>';
   side += '<section class="card place"><span class="l">À faire ce mois</span>' + (todo.length ? todo.map(function (t2) { return '<div class="pl">' + t2 + '</div>'; }).join('') : '<div class="pl">Rien à placer ce mois.</div>') +
