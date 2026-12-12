@@ -489,7 +489,7 @@ function viewDash(R) {
         '<tr><td><b>Total</b></td><td></td><td class="n"><b>' + fmt(tot) + '</b></td></tr></tbody></table>' : '') +
       '<span class="s">Les traites émises et reçues sont déjà comptées (non listées).</span>' +
       (x.later ? '<div class="pl teal">Ou bien : paie ces factures à partir du <b>' + dmy(x.later) + '</b>, ni virement ni injection.</div>' : '') +
-      (x.onlyPrudent ? '<span class="s">Calcul en scénario prudent (clients payés ' + R.retard + ' jours en retard, ' + R.impayes + ' % d\'impayés). Si les clients paient à l\'heure : rien à injecter.</span>' : '');
+      (x.onlyPrudent ? '<span class="s">Calcul en scénario prudent (factures clients payées ' + R.retard + ' jours en retard, ' + R.impayes + ' % de traites impayées, traites à leur date). Si les clients paient à l\'heure : rien à injecter.</span>' : '');
   }).join('<hr>') : '<div class="pl teal">Rien à injecter : aucun compte ne passe sous 0 sur 90 jours, même en prudent.</div>') + '</section>';
   side += '<section class="card place"><span class="l">À faire ce mois</span>' + (todo.length ? todo.map(function (t2) { return '<div class="pl">' + t2 + '</div>'; }).join('') : '<div class="pl">Rien à placer ce mois.</div>') +
     (nxt ? '<span class="s">Prochain certificat 10 jours : ' + tnd(nxt.amount) + ' le ' + dm(nxt.from) + '.</span>' : '') +
@@ -531,7 +531,7 @@ function nextWorkDay(d) { var x = addDays(d, 1); while ([0, 6].indexOf(parseD(x)
 
 function prudentDef(R) {
   return '<p><b>Prévision</b> : chaque client paie à l\'échéance, avec son retard habituel (calculé sur ses factures échues). Toutes les traites sont payées.</p>' +
-    '<p><b>Prudent</b> (pessimiste) : on suppose en plus que <b>tous les clients paient ' + R.retard + ' jours plus tard</b> et que <b>' + R.impayes + ' % des traites clients reviennent impayées</b>. Les sorties ne changent pas. C\'est la courbe orange : si elle tient au-dessus de 0, tu es couvert même si les encaissements dérapent.</p>' +
+    '<p><b>Prudent</b> (pessimiste) : on suppose en plus que <b>les factures clients non réglées sont payées ' + R.retard + ' jours plus tard</b> et que <b>' + R.impayes + ' % des traites clients reviennent impayées</b>. Les traites restent à leur date d\'échéance : elles sont payées ou impayées, pas en retard. Les sorties ne changent pas. C\'est la courbe orange : si elle tient au-dessus de 0, tu es couvert même si les encaissements dérapent.</p>' +
     '<p class="sub">Ces deux valeurs se règlent dans Paramètres (« Retard clients » et « Traites impayées »).</p>';
 }
 
