@@ -241,7 +241,7 @@ function compute(raw, P, opts) {
     var x = need[k]; if (!x) return; var sc = x.p ? 'p' : 'n', g = x[sc]; if (!g) return;
     var wi = idx(g.worst), grp = {}, ids = {}, inv = [];
     flows.forEach(function (f) { if (f.kind !== 'Facture fournisseur' || f.acc !== k || f.d > wi || f.amt >= 0 || !f.src) return;
-      ids[f.src.id] = 1; var e = grp[f.partner] || (grp[f.partner] = { partner: f.partner, d: f.d, due: f.src.due, amt: 0, n: 0 });
+      ids[f.src.id] = 1; var gk = f.partner + '|' + f.d, e = grp[gk] || (grp[gk] = { partner: f.partner, d: f.d, due: f.src.due, amt: 0, n: 0 });
       e.amt += -f.amt; e.n++; if (f.d < e.d || (f.d === e.d && (f.src.due || '') < (e.due || ''))) { e.d = f.d; e.due = f.src.due; } });
     Object.keys(grp).forEach(function (q) { inv.push(grp[q]); });
     inv.sort(function (u, v) { return u.d - v.d || v.amt - u.amt; });
