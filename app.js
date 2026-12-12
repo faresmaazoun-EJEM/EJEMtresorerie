@@ -230,6 +230,11 @@ function compute(raw, P, opts) {
   var reco = { sur: sur, cat: sur > 0 ? { amount: sur, days: 365, from: today, to: addDays(today, 365) } : null,
     plan: plan, cd: plan[0].amount ? plan[0] : null, maxExcess: maxE };
 
+  // Besoin de fonds : premier passage sous 0 et plus gros manque, sur 90 jours
+  function gap(a) { var first = -1, mn = 0, mi = -1; for (var q = 0; q < 90; q++) { if (a[q] < 0 && first < 0) first = q; if (a[q] < mn) { mn = a[q]; mi = q; } } return first < 0 ? null : { first: addDays(today, first), amount: -mn, worst: addDays(today, mi) }; }
+  var need = {};
+  [['total', totN, totP], ['abc', N.abc, Pp.abc], ['att', N.att, Pp.att]].forEach(function (x) { if (x[1]) need[x[0]] = { n: gap(x[1]), p: gap(x[2]) }; });
+
   // Point bas du mois en cours
   var eom = idx(isoD(new Date(Date.UTC(parseD(today).getUTCFullYear(), parseD(today).getUTCMonth() + 1, 0))));
   var monthLow = minIn(totN, eom + 1), monthLowP = minIn(totP, eom + 1);
@@ -329,7 +334,7 @@ function compute(raw, P, opts) {
     flows: flows, stale: stale, excluded: excluded, overdueTraites: overdueTraites, oldClient: oldClient, aging: aging,
     overdueByClient: overdueByClient, avgOut: avgOut, matelas: matelas, pbN: pbN, pbP: pbP, jours: avgOut ? totalStart / avgOut : Infinity,
     reco: reco, monthLow: monthLow, monthLowP: monthLowP, payPlan: payPlan, ioMonth: ioMonth, ioWeeks: ioWeeks, eom: eom, daily: daily, weekly: weekly, monthly: monthly, top5: top5, top5Share: clientIn ? top5Sum / clientIn : 0, clientIn: clientIn,
-    alerts: alerts, retard: retard, impayes: impayes };
+    alerts: alerts, retard: retard, impayes: impayes, need: need };
 }
 
 /* Solde réel total par jour (historique Odoo) */
@@ -379,7 +384,7 @@ function shortName(s) { s = String(s || '').replace(/\b(STE|STÉ|SARL|SA|SUARL|L
 function chartSvg(title, sub, s, tick, view, ref, refLabel) {
   var W = 1000, Hh = 300, l = 64, r = 14, t = 14, b = 30;
   var n = s.v[view].n, p = s.v[view].p, est = s.est, marks = (s.marks || {})[view] || [];
-  var vals = n.concat(p, [ref]);
+  var vals = n.concat(p, [ref, 0]);
   var lo = Math.min.apply(null, vals), hi = Math.max.apply(null, vals);
   var span = hi - lo || 1; lo -= span * 0.08; hi += span * 0.06;
   var X = function (i) { return l + (W - l - r) * i / (n.length - 1); };
@@ -394,6 +399,9 @@ function chartSvg(title, sub, s, tick, view, ref, refLabel) {
   s.labels.forEach(function (lab, i) { if (i % tick === 0) g += '<text x="' + X(i).toFixed(1) + '" y="' + (Hh - 8) + '" text-anchor="middle" font-size="12" fill="' + C.mu + '">' + esc(lab.split(' · ').pop()) + '</text>'; });
   var topAmt = marks.map(function (mk) { return mk.amt; }).sort(function (a, b) { return b - a; })[5] || 0, qn = 0;
   marks.forEach(function (mk) { var x = X(mk.i).toFixed(1), show = mk.amt > topAmt || marks.length <= 6, ly = t + 12 + (qn % 3) * 15, anc = mk.i > n.length * 0.75 ? 'end' : 'start', dx = anc === 'end' ? -4 : 4; if (show) { qn++; g += '<text x="' + (+x + dx) + '" y="' + ly + '" text-anchor="' + anc + '" font-size="11" font-weight="600" fill="' + C.re + '">' + esc(mk.name) + ' ' + fmt(mk.amt / 1000) + ' k</text>'; } g += '<g class="mk"><line x1="' + x + '" x2="' + x + '" y1="' + t + '" y2="' + (Hh - b) + '" stroke="' + C.re + '" stroke-opacity=".35" stroke-width="1.5"/><path d="M' + x + ' ' + (Hh - b) + 'l-6 -10h12z" fill="' + C.re + '"/><title>Grosse sortie le ' + esc(s.labels[mk.i]) + ' : ' + tnd(mk.amt) + '\n' + esc(mk.txt) + '</title></g>'; });
+  var y0 = Y(0).toFixed(1);
+  if (lo < 0) g += '<rect x="' + l + '" y="' + y0 + '" width="' + (W - r - l) + '" height="' + (Hh - b - y0).toFixed(1) + '" fill="' + C.re + '" fill-opacity=".07"/>';
+  g += '<line x1="' + l + '" x2="' + (W - r) + '" y1="' + y0 + '" y2="' + y0 + '" stroke="' + C.re + '" stroke-width="2"/><text x="' + (l + 6) + '" y="' + (+y0 - 6) + '" font-size="12" font-weight="600" fill="' + C.re + '">0 : découvert en dessous</text>';
   var ym = Y(ref).toFixed(1);
   g += '<line x1="' + l + '" x2="' + (W - r) + '" y1="' + ym + '" y2="' + ym + '" stroke="' + C.re + '" stroke-width="1.5" stroke-dasharray="2 3"/><text x="' + (W - r) + '" y="' + (+ym - 6) + '" text-anchor="end" font-size="12" fill="' + C.re + '">' + refLabel + ' ' + fmt(ref) + '</text>';
   var pts = function (a, from, to) { var o = []; for (var i = from; i <= to; i++) o.push(X(i).toFixed(1) + ',' + Y(a[i]).toFixed(1)); return o.join(' '); };
@@ -451,6 +459,11 @@ function viewDash(R) {
   if (rc.sur) todo.push('Placer <b>' + tnd(rc.sur) + '</b> en compte à terme, 12 mois');
   if (rc.plan[0].amount) todo.push('Placer <b>' + tnd(rc.plan[0].amount) + '</b> en certificat de dépôt, 10 jours');
   var nxt = rc.plan.filter(function (x, i) { return i > 0 && x.amount; })[0];
+  var nm = { total: 'Total', abc: 'ABC', att: 'Attijari' }, rowsN = '';
+  ['abc', 'att', 'total'].forEach(function (k) { var x = R.need[k]; if (!x || (!x.n && !x.p)) return;
+    var c = function (g2) { return g2 ? '<b class="red">' + fmt(g2.amount) + '</b><br><span class="sub">avant le ' + dm(g2.first) + (g2.worst !== g2.first ? '<br>pire le ' + dm(g2.worst) : '') + '</span>' : '<span class="teal">rien</span>'; };
+    rowsN += '<tr><td><b>' + nm[k] + '</b></td><td class="n">' + c(x.n) + '</td><td class="n">' + c(x.p) + '</td></tr>'; });
+  side += '<section class="card need"><span class="l">Fonds à injecter (90 jours)</span>' + (rowsN ? '<table class="t mini"><thead><tr><th>Compte</th><th class="n">Prévision</th><th class="n">Prudent</th></tr></thead><tbody>' + rowsN + '</tbody></table><span class="s">Montant qui manque pour ne jamais passer sous 0, et la date à laquelle il doit être sur le compte. Un virement d\'Attijari vers ABC peut suffire si le total reste positif.</span>' : '<div class="pl teal">Aucun : aucun compte ne passe sous 0, même en prudent.</div>') + '</section>';
   side += '<section class="card place"><span class="l">À faire ce mois</span>' + (todo.length ? todo.map(function (t2) { return '<div class="pl">' + t2 + '</div>'; }).join('') : '<div class="pl">Rien à placer ce mois.</div>') +
     (nxt ? '<span class="s">Prochain certificat 10 jours : ' + tnd(nxt.amount) + ' le ' + dm(nxt.from) + '.</span>' : '') +
     '<button class="lnk" data-go="plac">Voir le plan</button></section>';
@@ -460,7 +473,8 @@ function viewDash(R) {
     kpi('Point bas 90 jours', tnd(R.pbN.v), 'le ' + dmy(R.pbN.d) + ' · prudent ' + fmt(R.pbP.v), R.pbN.v < R.matelas ? C.re : C.te) +
     kpi('Point bas de ' + curM, tnd(R.monthLow.v), 'le ' + dmy(R.monthLow.d) + ' · prudent ' + fmt(R.monthLowP.v) + ' le ' + dm(R.monthLowP.d), R.monthLow.v < R.matelas ? C.re : C.te) +
     kpi('Matelas de sécurité', tnd(R.matelas), P.matelasJours + ' jours de sorties') +
-    '<details class="def"><summary>Qu\'est-ce que le matelas ?</summary>' + matelasDef(R) + '</details></section>';
+    '<details class="def"><summary>Qu\'est-ce que le matelas ?</summary>' + matelasDef(R) + '</details>' +
+    '<details class="def"><summary>Prévision ou prudent : quelle différence ?</summary>' + prudentDef(R) + '</details></section>';
   var bigs = []; (R.daily.marks[view] || []).forEach(function (mk) { mk.list.forEach(function (f) { bigs.push({ d: mk.i, f: f }); }); });
   side += '<section class="card flush"><div class="alerts"><h2>Grosses sorties <span class="sub">30 jours, plus de ' + fmt(P.alerts.grosseSortie) + ' TND</span></h2>' +
     (bigs.length ? '<table class="t mini"><tbody>' + bigs.map(function (x) { return '<tr><td>' + dm(addDays(R.today, x.d)) + '</td><td>' + esc(x.f.partner || x.f.label) + '<br><span class="sub">' + esc(x.f.kind) + '</span></td><td class="n red">' + fmt(-x.f.amt) + '</td></tr>'; }).join('') + '</tbody></table>' : '<p class="muted" style="margin:0">Aucune.</p>') +
@@ -487,6 +501,12 @@ function viewDash(R) {
   return '<div class="dash"><div class="center">' + h + '</div><aside class="side">' + side + '</aside></div>';
 }
 function nextWorkDay(d) { var x = addDays(d, 1); while ([0, 6].indexOf(parseD(x).getUTCDay()) >= 0) x = addDays(x, 1); return x; }
+
+function prudentDef(R) {
+  return '<p><b>Prévision</b> : chaque client paie à l\'échéance, avec son retard habituel (calculé sur ses factures échues). Toutes les traites sont payées.</p>' +
+    '<p><b>Prudent</b> (pessimiste) : on suppose en plus que <b>tous les clients paient ' + R.retard + ' jours plus tard</b> et que <b>' + R.impayes + ' % des traites clients reviennent impayées</b>. Les sorties ne changent pas. C\'est la courbe orange : si elle tient au-dessus de 0, tu es couvert même si les encaissements dérapent.</p>' +
+    '<p class="sub">Ces deux valeurs se règlent dans Paramètres (« Retard clients » et « Traites impayées »).</p>';
+}
 
 function matelasDef(R) {
   var P = S.params;
