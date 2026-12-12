@@ -133,3 +133,4 @@ table.t{width:100%;border-collapse:separate;border-spacing:0;font-size:14px}
 .simck{width:18px;height:18px;accent-color:var(--pr)}
 .need{display:flex;flex-direction:column;gap:10px;border-color:#F3C5C0;background:var(--re-l)}.need .l{font-size:12px;font-weight:600;color:var(--re);text-transform:uppercase;letter-spacing:.04em}.need .t th{background:transparent}.need .s{font-size:12px;color:var(--mu);line-height:1.4}
 .need .t th,.need .t td{padding:6px 4px;white-space:normal}.need .t{table-layout:fixed}.need .t th:first-child,.need .t td:first-child{width:24%}
+.need .big{font-size:15px;line-height:1.45}.need hr{border:0;border-top:1px solid #F3C5C0;margin:4px 0}.need .t th:first-child,.need .t td:first-child{width:auto}.need .t th:nth-child(2),.need .t td:nth-child(2){width:64px}.need .t th:nth-child(3),.need .t td:nth-child(3){width:84px}

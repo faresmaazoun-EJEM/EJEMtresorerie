@@ -235,6 +235,23 @@ function compute(raw, P, opts) {
   var need = {};
   [['total', totN, totP], ['abc', N.abc, Pp.abc], ['att', N.att, Pp.att]].forEach(function (x) { if (x[1]) need[x[0]] = { n: gap(x[1]), p: gap(x[2]) }; });
 
+  // Message d'injection : montant, date, factures fournisseurs concernées (traites hors liste), date de report qui évite l'injection
+  var injects = [];
+  if (!opts.inner) ['abc', 'att'].forEach(function (k) {
+    var x = need[k]; if (!x) return; var sc = x.p ? 'p' : 'n', g = x[sc]; if (!g) return;
+    var wi = idx(g.worst), grp = {}, ids = {}, inv = [];
+    flows.forEach(function (f) { if (f.kind !== 'Facture fournisseur' || f.acc !== k || f.d > wi || f.amt >= 0 || !f.src) return;
+      ids[f.src.id] = 1; var e = grp[f.partner] || (grp[f.partner] = { partner: f.partner, d: f.d, due: f.src.due, amt: 0, n: 0 });
+      e.amt += -f.amt; e.n++; if (f.d < e.d || (f.d === e.d && (f.src.due || '') < (e.due || ''))) { e.d = f.d; e.due = f.src.due; } });
+    Object.keys(grp).forEach(function (q) { inv.push(grp[q]); });
+    inv.sort(function (u, v) { return u.d - v.d || v.amt - u.amt; });
+    var later = null;
+    if (inv.length) for (var dd = wi + 1; dd < 90; dd++) { var r2 = compute(raw, P, { sim: { ids: ids, date: addDays(today, dd) }, inner: 1, retard: retard, impayes: impayes }); var y = r2.need[k]; if (!y || !y[sc]) { later = addDays(today, dd); break; } }
+    var other = k === 'abc' ? 'att' : 'abc', oa = (sc === 'p' ? Pp : N)[other], spare = 0;
+    if (oa) { var mo = Infinity; for (var q2 = 0; q2 < 90; q2++) mo = Math.min(mo, oa[q2]); spare = Math.max(0, Math.floor(mo / 1000) * 1000); }
+    injects.push({ acc: k, other: other, scen: sc, amount: Math.ceil(g.amount / 1000) * 1000, before: g.first, worst: g.worst, inv: inv, later: later, spare: spare, onlyPrudent: sc === 'p' && !x.n });
+  });
+
   // Point bas du mois en cours
   var eom = idx(isoD(new Date(Date.UTC(parseD(today).getUTCFullYear(), parseD(today).getUTCMonth() + 1, 0))));
   var monthLow = minIn(totN, eom + 1), monthLowP = minIn(totP, eom + 1);
@@ -334,7 +351,7 @@ function compute(raw, P, opts) {
     flows: flows, stale: stale, excluded: excluded, overdueTraites: overdueTraites, oldClient: oldClient, aging: aging,
     overdueByClient: overdueByClient, avgOut: avgOut, matelas: matelas, pbN: pbN, pbP: pbP, jours: avgOut ? totalStart / avgOut : Infinity,
     reco: reco, monthLow: monthLow, monthLowP: monthLowP, payPlan: payPlan, ioMonth: ioMonth, ioWeeks: ioWeeks, eom: eom, daily: daily, weekly: weekly, monthly: monthly, top5: top5, top5Share: clientIn ? top5Sum / clientIn : 0, clientIn: clientIn,
-    alerts: alerts, retard: retard, impayes: impayes, need: need };
+    alerts: alerts, retard: retard, impayes: impayes, need: need, injects: injects };
 }
 
 /* Solde réel total par jour (historique Odoo) */
@@ -459,11 +476,19 @@ function viewDash(R) {
   if (rc.sur) todo.push('Placer <b>' + tnd(rc.sur) + '</b> en compte à terme, 12 mois');
   if (rc.plan[0].amount) todo.push('Placer <b>' + tnd(rc.plan[0].amount) + '</b> en certificat de dépôt, 10 jours');
   var nxt = rc.plan.filter(function (x, i) { return i > 0 && x.amount; })[0];
-  var nm = { total: 'Total', abc: 'ABC', att: 'Attijari' }, rowsN = '';
-  ['abc', 'att', 'total'].forEach(function (k) { var x = R.need[k]; if (!x || (!x.n && !x.p)) return;
-    var c = function (g2) { return g2 ? '<b class="red">' + fmt(g2.amount) + '</b><br><span class="sub">avant le ' + dm(g2.first) + (g2.worst !== g2.first ? '<br>pire le ' + dm(g2.worst) : '') + '</span>' : '<span class="teal">rien</span>'; };
-    rowsN += '<tr><td><b>' + nm[k] + '</b></td><td class="n">' + c(x.n) + '</td><td class="n">' + c(x.p) + '</td></tr>'; });
-  side += '<section class="card need"><span class="l">Fonds à injecter (90 jours)</span>' + (rowsN ? '<table class="t mini"><thead><tr><th>Compte</th><th class="n">Prévision</th><th class="n">Prudent</th></tr></thead><tbody>' + rowsN + '</tbody></table><span class="s">Montant qui manque pour ne jamais passer sous 0, et la date à laquelle il doit être sur le compte. Un virement d\'Attijari vers ABC peut suffire si le total reste positif.</span>' : '<div class="pl teal">Aucun : aucun compte ne passe sous 0, même en prudent.</div>') + '</section>';
+  var nm = { total: 'Total', abc: 'ABC', att: 'Attijari' };
+  var inj = R.injects || [];
+  side += '<section class="card need"><span class="l">Fonds à injecter</span>' + (inj.length ? inj.map(function (x) {
+    var tot = x.inv.reduce(function (s2, v) { return s2 + v.amt; }, 0);
+    return '<div class="big">Injecte <b>' + tnd(x.amount) + '</b> sur <b>' + nm[x.acc] + '</b> avant le <b>' + dmy(x.before) + '</b>' + (x.inv.length ? ' si tu veux payer ces factures fournisseurs à leur échéance :' : '.') + '</div>' +
+      (x.inv.length ? '<table class="t mini"><thead><tr><th>Fournisseur</th><th>Échéance</th><th class="n">Montant</th></tr></thead><tbody>' +
+        x.inv.map(function (v) { var late = v.due && v.due < R.today; return '<tr><td>' + esc(v.partner) + (v.n > 1 ? ' <span class="sub">(' + v.n + ' fact.)</span>' : '') + '</td><td class="' + (late ? 'red' : '') + '">' + (late ? 'échue' : dm(v.due)) + '</td><td class="n">' + fmt(v.amt) + '</td></tr>'; }).join('') +
+        '<tr><td><b>Total</b></td><td></td><td class="n"><b>' + fmt(tot) + '</b></td></tr></tbody></table>' : '') +
+      '<span class="s">Les traites émises et reçues sont déjà comptées (non listées).</span>' +
+      (x.later ? '<div class="pl teal">Sinon : paie ces factures à partir du <b>' + dmy(x.later) + '</b>, rien à injecter.</div>' : '') +
+      (x.spare ? '<div class="pl">Ou vire jusqu\'à <b>' + tnd(Math.min(x.spare, x.amount)) + '</b> depuis ' + nm[x.other] + ' (qui reste au-dessus de 0).</div>' : '') +
+      (x.onlyPrudent ? '<span class="s">Calcul en scénario prudent (clients payés ' + R.retard + ' jours en retard, ' + R.impayes + ' % d\'impayés). Si les clients paient à l\'heure : rien à injecter.</span>' : '');
+  }).join('<hr>') : '<div class="pl teal">Rien à injecter : aucun compte ne passe sous 0 sur 90 jours, même en prudent.</div>') + '</section>';
   side += '<section class="card place"><span class="l">À faire ce mois</span>' + (todo.length ? todo.map(function (t2) { return '<div class="pl">' + t2 + '</div>'; }).join('') : '<div class="pl">Rien à placer ce mois.</div>') +
     (nxt ? '<span class="s">Prochain certificat 10 jours : ' + tnd(nxt.amount) + ' le ' + dm(nxt.from) + '.</span>' : '') +
     '<button class="lnk" data-go="plac">Voir le plan</button></section>';
