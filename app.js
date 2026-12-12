@@ -192,7 +192,7 @@ function compute(raw, P, opts) {
     flows.forEach(function (f) {
       if (skip && skip(f)) return;
       var d = f.d, amt = f.amt;
-      if (prudent && f.client && amt > 0) { d += retard; if (f.traite) amt *= (1 - impayes / 100); }
+      if (prudent && f.client && amt > 0) { if (f.traite) amt *= (1 - impayes / 100); else d += retard; }
       if (d < H && per[f.acc]) per[f.acc][d] += amt;
     });
     var out = {}, tot = new Float64Array(H);
