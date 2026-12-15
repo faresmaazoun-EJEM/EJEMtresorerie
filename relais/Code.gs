@@ -37,6 +37,7 @@ function doPost(e) {
     var req = JSON.parse((e && e.postData && e.postData.contents) || '{}');
     var action = req.action;
     ensureSetup_();
+    if (action === 'pilotage') return json_(pilotage_(req)); // EJEM Pilotage : protégé par son propre secret (Pilotage.gs)
     if (action === 'login') return json_(login_(String(req.code || '')));
     checkToken_(req.token);
     if (action === 'data') return json_(getData_());
