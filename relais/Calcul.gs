@@ -1,5 +1,5 @@
 /* FICHIER GÉNÉRÉ par outils/generer-calcul.js à partir de app.js : ne pas modifier à la main. */
-/* Le calcul de la page Trésorerie, à l'identique, pour l'action « pilotage » (EJEM Pilotage). */
+/* Le calcul de la page Trésorerie, à l'identique, pour la photo du 1er du mois (Direction.gs). */
 var CALCUL_ = (function () {
 'use strict';
 var H = 370; // horizon de calcul en jours
@@ -325,5 +325,10 @@ function compute(raw, P, opts) {
     reco: reco, monthLow: monthLow, monthLowP: monthLowP, payPlan: payPlan, ioMonth: ioMonth, ioWeeks: ioWeeks, eom: eom, daily: daily, weekly: weekly, monthly: monthly, top5: top5, top5Share: clientIn ? top5Sum / clientIn : 0, clientIn: clientIn,
     alerts: alerts, retard: retard, impayes: impayes, need: need, injects: injects };
 }
-return { compute: compute, DEFAULTS: DEFAULTS, merge: merge, addDays: addDays, diffDays: diffDays };
+function direction(raw, R) {
+  var somme = function (f) { return R.flows.filter(f).reduce(function (t, x) { return t + Math.abs(x.amt); }, 0); };
+  var dettes = (raw.invoices || []).reduce(function (t, m) { return t + (m.type === 'in_invoice' ? m.residualTnd : m.type === 'in_refund' ? -m.residualTnd : 0); }, 0) + somme(function (f) { return f.src && f.src.dir === 'out'; });
+  return { net: Math.round(R.totalStart - dettes), str: Math.round(somme(function (f) { return f.kind === 'Traite client' && f.d < 30; }) - somme(function (f) { return f.kind === 'Traite fournisseur' && f.d < 30; })) };
+}
+return { compute: compute, direction: direction, DEFAULTS: DEFAULTS, merge: merge, addDays: addDays, diffDays: diffDays };
 })();

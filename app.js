@@ -354,6 +354,13 @@ function compute(raw, P, opts) {
     alerts: alerts, retard: retard, impayes: impayes, need: need, injects: injects };
 }
 
+/* Chiffres « direction » calculés par la trésorerie (bande du tableau de bord, et photo du 1er dans le relais) */
+function direction(raw, R) {
+  var somme = function (f) { return R.flows.filter(f).reduce(function (t, x) { return t + Math.abs(x.amt); }, 0); };
+  var dettes = (raw.invoices || []).reduce(function (t, m) { return t + (m.type === 'in_invoice' ? m.residualTnd : m.type === 'in_refund' ? -m.residualTnd : 0); }, 0) + somme(function (f) { return f.src && f.src.dir === 'out'; });
+  return { net: Math.round(R.totalStart - dettes), str: Math.round(somme(function (f) { return f.kind === 'Traite client' && f.d < 30; }) - somme(function (f) { return f.kind === 'Traite fournisseur' && f.d < 30; })) };
+}
+
 /* Solde réel total par jour (historique Odoo) */
 function realDaily(raw, P) {
   var h = raw.history; if (!h) return {};
@@ -456,6 +463,34 @@ function barsSvg(title, sub, s, view, tick) {
 
 function tile(l, v, s, color, sm) { return '<div class="tile' + (sm ? ' sm' : '') + '"><span class="l">' + l + '</span><span class="v"' + (color ? ' style="color:' + color + '"' : '') + '>' + v + '</span><span class="s">' + s + '</span></div>'; }
 
+/* Bande « direction » : 7 chiffres comparés au mois dernier (pas de cible ni d'alerte, la couleur dit seulement la tendance) */
+function dirBand(R) {
+  var D = S.raw.direction, v = (D && D.valeurs) || {}, p = (D && D.prec) || {}, t = direction(S.raw, R);
+  var cur = { ca: v.ca, mg: v.mg, dv: v.dv, vs: v.vs, sd: v.sd, net: t.net, str: t.str };
+  var mp = D && D.moisPrec ? MOIS[+D.moisPrec.slice(5, 7) - 1] : 'mois dernier';
+  var ecart = function (k, sens, unite) {
+    var a = cur[k], b = p[k];
+    if (a === undefined || a === null) return '<span class="e mu">indisponible</span>';
+    if (b === undefined || b === null) return '<span class="e mu">écart à partir de la photo du 1er</span>';
+    var d = a - b, c = Math.abs(d) < 1e-9 ? 'mu' : (d > 0) === (sens > 0) ? 'teal' : 'red', sg = d > 0 ? '+' : d < 0 ? '−' : '', ad = Math.abs(d);
+    var txt = unite === 'pts' ? sg + ad.toFixed(1).replace('.', ',') + ' pts' : unite === 'n' ? sg + fmt(ad) : sg + fmt(ad) + ' TND' + (unite === '%' && b ? ' (' + sg + Math.round(ad / Math.abs(b) * 100) + ' %)' : '');
+    return '<span class="e ' + c + '">' + txt + ' <span class="mu">vs ' + (k === 'net' && p.netApprox ? '≈ ' : '') + mp + (k === 'ca' ? ' au même jour' : '') + '</span></span>';
+  };
+  var val = function (k, f) { var a = cur[k]; return a === undefined || a === null ? '—' : f(a); };
+  var tl = function (l, k, f, sens, unite, s) { return '<div class="tile sm"><span class="l">' + l + '</span><span class="v">' + val(k, f) + '</span>' + ecart(k, sens, unite) + (s ? '<span class="s">' + s + '</span>' : '') + '</div>'; };
+  var kdt = function (x) { return fmt(x) + ' <small>TND</small>'; };
+  var err = D && D.erreurs && D.erreurs.length ? '<p class="sub red" style="margin:0">' + D.erreurs.map(esc).join(' · ') + '</p>' : '';
+  return '<section class="dirb" aria-label="Chiffres du mois">' + '<div class="dir">' +
+    tl('CA HT du mois', 'ca', kdt, 1, '%') +
+    tl('Marge brute', 'mg', function (x) { return String(x).replace('.', ',') + ' %'; }, 1, 'pts') +
+    tl('Devis sans réponse', 'dv', function (x) { return fmt(x); }, -1, 'n', v.dvMontant !== undefined ? fmt(v.dvMontant) + ' TND HT' : '') +
+    tl('Valeur du stock', 'vs', kdt, -1) +
+    tl('Stock dormant', 'sd', kdt, -1, '', 'non vendu depuis 180 j') +
+    tl('Trésorerie − dettes fourn.', 'net', kdt, 1) +
+    tl('Traites à recevoir − à payer', 'str', kdt, 1, '', '30 prochains jours') +
+    '</div>' + (D ? err : '<p class="sub" style="margin:0">Chiffres du mois : cliquer sur « Actualiser » pour les lire dans Odoo.</p>') + '</section>';
+}
+
 function viewDash(R) {
   var ALS = (S.noCode ? [{ lvl: 'r', txt: '<b>Aucun code d\'accès défini</b> : choisir un code dans « Paramètres », rubrique Accès.' }] : []).concat(R.alerts.filter(function (a) { return !a.tech; }));
   var P = S.params, h = '', side = '', view = S.view || 'total';
@@ -525,7 +560,7 @@ function viewDash(R) {
   var next = R.flows.filter(function (f) { return f.d < 14 && Math.abs(f.amt) >= 10000 && f.acc && S.params.accounts.some(function (a) { return a.key === f.acc && a.inTotal; }); }).sort(function (a, b) { return a.d - b.d || a.amt - b.amt; }).slice(0, 12);
   h += '<section class="card flush"><div class="ch"><h2>Principaux mouvements des 14 prochains jours <span class="sub">10 000 TND et plus, 12 au maximum</span></h2></div><div class="scroll"><table class="t"><thead><tr><th>Date</th><th>Type</th><th>Tiers / libellé</th><th>Compte</th><th class="n">Entrée</th><th class="n">Sortie</th></tr></thead><tbody>' +
     (next.length ? next.map(function (f) { return '<tr><td>' + dm(addDays(R.today, f.d)) + '</td><td>' + esc(f.kind) + '</td><td>' + esc(f.partner || '') + ' <span class="sub">' + esc(f.label) + '</span></td><td>' + esc(accLabel(f.acc)) + '</td><td class="n teal">' + (f.amt > 0 ? fmt(f.amt) : '') + '</td><td class="n red">' + (f.amt < 0 ? fmt(-f.amt) : '') + '</td></tr>'; }).join('') : '<tr><td colspan="6" class="muted">Aucun mouvement important.</td></tr>') + '</tbody></table></div></section>';
-  return '<div class="dash"><div class="center">' + h + '</div><aside class="side">' + side + '</aside></div>';
+  return dirBand(R) + '<div class="dash"><div class="center">' + h + '</div><aside class="side">' + side + '</aside></div>';
 }
 function nextWorkDay(d) { var x = addDays(d, 1); while ([0, 6].indexOf(parseD(x).getUTCDay()) >= 0) x = addDays(x, 1); return x; }
 
@@ -803,7 +838,10 @@ function demoRaw(todayStr, seed) {
   var hs = addDays(todayStr, -75), moves = [];
   for (i = 0; i < 75; i++) { var dday = addDays(hs, i); moves.push({ accountId: 1767, date: dday, amount: Math.round((rnd() - 0.48) * 30000) }); }
   return { readAt: new Date().toISOString(), today: todayStr, demo: true, journals: journals, history: { start: hs, opening: { 1767: 380000, 1874: 221419, 1858: 1236, 1772: 2600 }, moves: moves }, payments: payments, invoices: invoices,
-    rates: { USD: { rate: 2.95863, date: '2026-07-02' }, EUR: { rate: 3.37608, date: '2026-07-02' } } };
+    rates: { USD: { rate: 2.95863, date: '2026-07-02' }, EUR: { rate: 3.37608, date: '2026-07-02' } },
+    direction: { mois: todayStr.slice(0, 7), moisPrec: isoD(new Date(Date.UTC(+todayStr.slice(0, 4), +todayStr.slice(5, 7) - 2, 1))).slice(0, 7), erreurs: [],
+      valeurs: { ca: 412600, mg: 27.4, dv: 23, dvMontant: 86400, vs: 2140000, sd: 312000 },
+      prec: { ca: 381000, mg: 28.1, dv: 19, vs: 2210000, sd: 298000, net: -301200, str: 120000, photo: addDays(todayStr, -16) } } };
 }
 function demoApi(action, body) {
   var today = isoD(new Date(Date.UTC(new Date().getFullYear(), new Date().getMonth(), new Date().getDate())));

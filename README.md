@@ -6,9 +6,12 @@ Page web du tableau de bord de trésorerie EJEM (GitHub Pages).
 - `config.js` contient seulement l'adresse publique du relais.
 - Sans adresse de relais (ou avec `?demo=1`), la page s'ouvre en mode démonstration avec des données fictives.
 
-## Lien avec EJEM Pilotage
+## Chiffres du mois (bande « direction »)
 
-Le relais répond aussi à l'action `pilotage` (fichier `relais/Pilotage.gs`), protégée par le secret `PILOTAGE_SECRET` (propriété du script, copiée depuis le relais Pilotage). Elle relit Odoo en lecture seule et renvoie seulement les chiffres du tableau de bord de direction.
+EJEM Pilotage a été supprimé le 17/12/2026 : ses chiffres de direction sont en haut du Tableau de bord, dans une bande de 7 chiffres comparés au mois dernier (pas de cible ni d'alerte, la couleur dit seulement la tendance).
 
-- Le calcul utilisé est `relais/Calcul.gs`, **généré** à partir de `app.js` : après tout changement du calcul de la page, lancer `npm run calcul`, puis `npm test` (le test vérifie que la copie est à jour).
-- Dans le projet Apps Script, ajouter les fichiers `Calcul.gs` et `Pilotage.gs` à côté de `Code.gs`, puis déployer une nouvelle version.
+- CA HT du mois, marge brute, devis sans réponse (7 à 90 j), valeur du stock, stock dormant (180 j) : lus dans Odoo par `relais/Direction.gs` à chaque « Actualiser » (lecture seule, même clé que la trésorerie).
+- Trésorerie − dettes fournisseurs, traites à recevoir − à payer à 30 j : calculés par la page (fonction `direction()` de `app.js`).
+- Comparaison : CA au même jour du mois dernier, marge du mois dernier complet, les autres avec la photo prise le 1er de chaque mois à 6 h (déclencheur `photoDuMois`, fichier `mois-AAAA-MM.json` du dossier Drive privé). Sans photo, « trésorerie − dettes » est relu dans la comptabilité (≈).
+- `relais/Calcul.gs` est **généré** à partir de `app.js` : après tout changement du calcul, lancer `npm run calcul`, puis `npm test`.
+- Dans le projet Apps Script : fichiers `Code.gs`, `Calcul.gs`, `Direction.gs` (supprimer `Pilotage.gs`), puis déployer une nouvelle version.
