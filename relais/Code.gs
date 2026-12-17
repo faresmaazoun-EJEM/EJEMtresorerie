@@ -37,7 +37,6 @@ function doPost(e) {
     var req = JSON.parse((e && e.postData && e.postData.contents) || '{}');
     var action = req.action;
     ensureSetup_();
-    if (action === 'pilotage') return json_(pilotage_(req)); // EJEM Pilotage : protégé par son propre secret (Pilotage.gs)
     if (action === 'login') return json_(login_(String(req.code || '')));
     checkToken_(req.token);
     if (action === 'data') return json_(getData_());
@@ -134,6 +133,15 @@ function setCode_(code) {
 function ensureSetup_() {
   var p = PropertiesService.getScriptProperties();
   if (!p.getProperty('TOKEN_SECRET')) p.setProperty('TOKEN_SECRET', Utilities.getUuid() + Utilities.getUuid());
+  // EJEM Pilotage supprimé le 17/12/2026 : son secret n'a plus d'usage ici.
+  if (p.getProperty('PILOTAGE_SECRET')) p.deleteProperty('PILOTAGE_SECRET');
+  if (!p.getProperty('TRIGGER_MOIS_OK')) {
+    try {
+      var hasM = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'photoDuMois'; });
+      if (!hasM) ScriptApp.newTrigger('photoDuMois').timeBased().onMonthDay(1).atHour(6).inTimezone('Africa/Tunis').create();
+      p.setProperty('TRIGGER_MOIS_OK', '1');
+    } catch (e) { /* sera réessayé au prochain appel */ }
+  }
   if (!p.getProperty('TRIGGER_OK')) {
     try {
       var has = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'photoDuLundi'; });
@@ -341,6 +349,10 @@ function refresh_() {
 
   var raw = { readAt: now.toISOString(), today: today, journals: journals, history: history, payments: payments,
     invoices: invoices, rates: rates };
+
+  // 7. Chiffres direction (CA, marge, devis, stock, et le mois dernier) : Direction.gs. Une panne ici n'empêche pas la trésorerie.
+  try { raw.direction = lectureDirection_(function (mo, me, a, k) { return odoo_(c, uid, mo, me, a, k); }, today); }
+  catch (e) { raw.direction = { erreurs: ['Chiffres direction : ' + e.message] }; }
   writeFile_(folder_(), 'derniere-lecture.json', JSON.stringify(raw));
   return { ok: true, raw: raw, photos: listPhotos_() };
 }

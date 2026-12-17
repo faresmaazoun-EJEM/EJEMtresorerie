@@ -1,4 +1,4 @@
-// Action « pilotage » du relais Trésorerie, avec Google et Odoo simulés : node --test tests/
+// Chiffres « direction » du relais Trésorerie (bande du tableau de bord, photo du 1er), avec Google et Odoo simulés : node --test tests/
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
@@ -11,16 +11,17 @@ const jour = (n) => new Date(Date.now() + n * 86400000).toISOString().slice(0, 1
 
 function relais(odoo, fichiers) {
   const props = { ODOO_URL: 'https://odoo.test', ODOO_DB: 'db', ODOO_LOGIN: 'fares', ODOO_KEY: 'CLE-ODOO-SECRETE', FOLDER_ID: 'D', TOKEN_SECRET: 'x', TRIGGER_OK: '1' };
-  const appels = [];
+  const appels = [], declencheurs = [];
   const fichier = (n) => ({ getName: () => n, getBlob: () => ({ getDataAsString: () => fichiers[n] }), setContent: (c) => { fichiers[n] = c; }, setTrashed() {} });
   const iter = (l) => { let i = 0; return { hasNext: () => i < l.length, next: () => l[i++] }; };
   const dossier = { getId: () => 'D', getFilesByName: (n) => iter(n in fichiers ? [fichier(n)] : []), getFiles: () => iter(Object.keys(fichiers).map(fichier)),
     createFile: (n, c) => { fichiers[n] = c; } };
   const ctx = {
     console, JSON, Math, Date, String, Number, Object, Array, Error, Float64Array, isFinite, parseFloat, parseInt, Infinity,
-    PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props[k] || null, setProperty: (k, v) => { props[k] = v; } }) },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props[k] || null, setProperty: (k, v) => { props[k] = v; }, deleteProperty: (k) => { delete props[k]; } }) },
     DriveApp: { getFolderById: () => dossier, createFolder: () => dossier },
-    ScriptApp: { getProjectTriggers: () => [] },
+    ScriptApp: { getProjectTriggers: () => [], newTrigger: (f) => { const t = { f }; const b = { timeBased: () => b, onMonthDay: (j) => { t.jour = j; return b; }, atHour: (h) => { t.heure = h; return b; },
+      inTimezone: (z) => { t.tz = z; return b; }, onWeekDay: () => b, everyHours: () => b, create: () => { declencheurs.push(t); return t; } }; return b; }, WeekDay: { MONDAY: 1 } },
     ContentService: { MimeType: { JSON: 'json' }, createTextOutput: (t) => ({ t, setMimeType() { return this; } }) },
     Utilities: { formatDate: (d) => d.toISOString().slice(0, 10), getUuid: () => crypto.randomUUID() },
     UrlFetchApp: { fetch: (u, o) => {
@@ -33,9 +34,9 @@ function relais(odoo, fichiers) {
     } }
   };
   vm.createContext(ctx);
-  ['Code.gs', 'Calcul.gs', 'Pilotage.gs'].forEach((f) => vm.runInContext(fs.readFileSync(__dirname + '/../relais/' + f, 'utf8'), ctx));
+  ['Code.gs', 'Calcul.gs', 'Direction.gs'].forEach((f) => vm.runInContext(fs.readFileSync(__dirname + '/../relais/' + f, 'utf8'), ctx));
   ctx.appel = (q) => JSON.parse(ctx.doPost({ postData: { contents: JSON.stringify(q) } }).t);
-  Object.assign(ctx, { props, appels, fichiers });
+  Object.assign(ctx, { props, appels, fichiers, declencheurs });
   return ctx;
 }
 
@@ -66,7 +67,7 @@ function odooFictif() {
       { id: 61, move_type: 'in_invoice', partner_id: [2, 'FOURN B'], invoice_date: AUJ, invoice_date_due: jour(60), amount_residual: 50000, amount_residual_signed: -50000 },
       { id: 62, move_type: 'in_refund', partner_id: [2, 'FOURN B'], invoice_date: AUJ, invoice_date_due: AUJ, amount_residual: 1000, amount_residual_signed: 1000 }];
     if (model === 'res.currency.rate') return [];
-    // Lectures pour Pilotage (CA, marge, devis, stock)
+    // Lectures « direction » (CA, marge, devis, stock)
     if (model === 'account.invoice.report' && args[0].some((t) => t[0] === 'move_type' && t[1] === 'in')) {
       const d = args[0].find((t) => t[0] === 'invoice_date' && t[1] === '>=')[2], f = args[0].find((t) => t[0] === 'invoice_date' && t[1] === '<=')[2];
       const l = []; let m = d.slice(0, 7);
@@ -84,56 +85,64 @@ test('Calcul.gs est la copie exacte du calcul de app.js', () => {
   assert.equal(fs.readFileSync(__dirname + '/../relais/Calcul.gs', 'utf8'), generer(), 'lancer : node outils/generer-calcul.js');
 });
 
-test('pilotage : secret obligatoire, avant même le code de la page', () => {
-  const g = relais(odooFictif(), {});
-  assert.match(g.appel({ action: 'pilotage', secret: 'x' }).error, /Pilotage refusé/);
-  g.props.PILOTAGE_SECRET = 'S';
-  assert.match(g.appel({ action: 'pilotage', secret: 'faux' }).error, /Pilotage refusé/);
-  assert.equal(g.appels.length, 0, 'Odoo pas lu');
-});
+const LECTURE = ['search_read', 'search_count', 'formatted_read_group'];
 
-test('pilotage : chiffres du tableau de bord, lecture seule, clé jamais renvoyée', () => {
-  const g = relais(odooFictif(), { 'parametres.json': JSON.stringify({ matelasJours: 20 }) });
+test('l\'action « pilotage » n\'existe plus, son secret est effacé, la photo du 1er est programmée', () => {
+  const g = relais(odooFictif(), {});
   g.props.PILOTAGE_SECRET = 'S';
   const r = g.appel({ action: 'pilotage', secret: 'S' });
-  assert.ok(r.ok, r.error);
-  const k = r.kpi;
-  assert.equal(k.dispo, 405000);
-  assert.equal(k.matelasJours, 20, 'paramètres enregistrés de l\'appli utilisés');
-  assert.equal(k.dettes, 30000 + 50000 - 1000 + 15000 + 4000);
-  assert.equal(k.creances, 12000);
-  assert.equal(k.trc, 20000, 'traite à 45 jours exclue');
-  assert.equal(k.tfo, 15000);
-  assert.equal(k.ffo, 30000, 'facture à 60 jours exclue');
-  assert.ok(k.matelas > 0 && k.jours > 0 && k.pb <= 405000 && /^\d{4}-\d{2}-\d{2}$/.test(k.pbDate));
-  assert.ok(g.appels.every(([, m]) => ['search_read', 'search_count', 'formatted_read_group'].includes(m)), 'lecture seule');
-  assert.ok(!JSON.stringify(r).includes('CLE-ODOO-SECRETE'));
+  assert.ok(!r.ok);
+  assert.equal(g.appels.length, 0, 'Odoo pas lu');
+  assert.equal(g.props.PILOTAGE_SECRET, undefined);
+  assert.deepEqual(g.declencheurs.map((t) => [t.f, t.jour, t.heure, t.tz]), [['photoDuMois', 1, 6, 'Africa/Tunis']]);
+  g.appel({ action: 'pilotage' });
+  assert.equal(g.declencheurs.length, 1, 'programmée une seule fois');
 });
 
-test('pilotage : test de la clé', () => {
-  const o = odooFictif(), g = relais(o, {}); g.props.PILOTAGE_SECRET = 'S';
-  const t = g.appel({ action: 'pilotage', secret: 'S', test: true });
-  assert.deepEqual([t.ok, t.cle.ok], [true, true]); assert.equal(t.kpi, undefined);
-  o.uid = false;
-  assert.match(g.appel({ action: 'pilotage', secret: 'S', test: true }).cle.texte, /refuse/);
-  assert.ok(!JSON.stringify(t).includes('CLE-ODOO-SECRETE'));
+test('Actualiser lit aussi les 5 chiffres commerciaux et le mois dernier, en lecture seule', () => {
+  const g = relais(odooFictif(), {});
+  const raw = g.refresh_().raw, D = raw.direction;
+  assert.deepEqual(D.erreurs, []);
+  assert.deepEqual(D.valeurs, { ca: 600000, mg: 35, dv: 40, dvMontant: 52000, vs: 1250, sd: 250 });
+  assert.equal(D.mois, AUJ.slice(0, 7));
+  assert.deepEqual(D.prec, { ca: 600000, mg: 35, net: 200000, netApprox: true }, 'sans photo : trésorerie − dettes relue dans la comptabilité');
+  assert.ok(raw.journals.length && raw.payments.length, 'la trésorerie reste lue');
+  assert.ok(g.appels.every(([, m]) => LECTURE.includes(m)), 'lecture seule');
+  assert.ok(!JSON.stringify(raw).includes('CLE-ODOO-SECRETE'));
 });
 
-test('pilotage : lectures Odoo pour Pilotage (commercial, CA/marge, historique), lecture seule', () => {
-  const g = relais(odooFictif(), {}); g.props.PILOTAGE_SECRET = 'S';
-  const r = g.appel({ action: 'pilotage', secret: 'S', commercial: true });
-  assert.ok(r.ok, r.error);
-  assert.deepEqual(r.commercial.erreurs, []);
-  assert.deepEqual(r.commercial.valeurs, { ca: 600000, mg: 35, dv: 40, dvMontant: 52000, vs: 1250, sd: 250 });
-  assert.ok(r.kpi.dispo > 0, 'les chiffres trésorerie restent là');
-  assert.equal(g.appel({ action: 'pilotage', secret: 'S' }).commercial, undefined, 'commercial seulement sur demande');
-  const c = g.appel({ action: 'pilotage', secret: 'S', odoo: 'camarge', debut: '2026-11-01', fin: '2026-11-30' });
-  assert.deepEqual(c.camarge, { '2026-11': { ca: 600000, marge: 210000 } });
-  const h = g.appel({ action: 'pilotage', secret: 'S', odoo: 'historique', liste: ['2026-11', '2026-10'] });
-  assert.deepEqual(h.historique, { '2026-11': { ca: 600000, mg: 35, net: 200000 }, '2026-10': { ca: 600000, mg: 35, net: 200000 } });
-  assert.match(g.appel({ action: 'pilotage', secret: 'S', odoo: 'historique', liste: ['x'] }).error, /Mois invalides/);
-  assert.match(g.appel({ action: 'pilotage', secret: 'S', odoo: 'camarge', debut: '1=1' }).error, /Dates invalides/);
-  assert.match(g.appel({ action: 'pilotage', secret: 'faux', odoo: 'historique', liste: ['2026-11'] }).error, /Pilotage refusé/);
-  assert.ok(g.appels.every(([, m]) => ['search_read', 'search_count', 'formatted_read_group'].includes(m)), 'lecture seule');
-  assert.ok(!JSON.stringify([r, c, h]).includes('CLE-ODOO-SECRETE'));
+test('une panne Odoo sur les chiffres commerciaux n\'empêche pas la trésorerie', () => {
+  const o = odooFictif(), lire = o.lire;
+  o.lire = (model, method, args) => { if (model === 'sale.order' || model === 'stock.quant') throw new Error('accès refusé'); return lire(model, method, args); };
+  const raw = relais(o, {}).refresh_().raw;
+  assert.equal(raw.direction.valeurs.ca, 600000);
+  assert.equal(raw.direction.valeurs.dv, undefined);
+  assert.deepEqual(raw.direction.erreurs, ['Devis : Odoo : accès refusé', 'Stock : Odoo : accès refusé']);
+  assert.ok(raw.payments.length);
+});
+
+test('photo du 1er : les 7 chiffres du mois écoulé, puis relue comme point de comparaison', () => {
+  const fichiers = { 'parametres.json': JSON.stringify({ matelasJours: 20 }) };
+  const g = relais(odooFictif(), fichiers);
+  g.photoDuMois();
+  const nom = Object.keys(fichiers).find((n) => /^mois-\d{4}-\d{2}\.json$/.test(n));
+  assert.ok(nom, 'fichier mois-AAAA-MM.json écrit');
+  const ph = JSON.parse(fichiers[nom]);
+  // trésorerie 405 000 − dettes (factures 30 000 + 50 000 − avoir 1 000 + paiements sortants 15 000 + 4 000)
+  assert.equal(ph.net, 405000 - 98000);
+  assert.equal(ph.str, 20000 - 15000, 'traite client à 45 jours exclue');
+  assert.deepEqual([ph.ca, ph.mg, ph.dv, ph.dvMontant, ph.vs, ph.sd], [600000, 35, 40, 52000, 1250, 250]);
+  // Le mois suivant (simulé : la photo porte le nom du mois dernier) elle sert de comparaison
+  const m = AUJ.slice(0, 7), a = +m.slice(0, 4), n = +m.slice(5, 7) - 1, pm = n ? a + '-' + String(n).padStart(2, '0') : (a - 1) + '-12';
+  fichiers['mois-' + pm + '.json'] = fichiers[nom];
+  const D = g.refresh_().raw.direction;
+  assert.equal(D.prec.net, 307000); assert.equal(D.prec.str, 5000); assert.equal(D.prec.vs, 1250);
+  assert.equal(D.prec.netApprox, undefined);
+  assert.ok(g.appels.every(([, mm]) => LECTURE.includes(mm)), 'lecture seule');
+});
+
+test('la page et le relais calculent pareil « trésorerie − dettes » et « traites 30 j »', () => {
+  const g = relais(odooFictif(), {});
+  const raw = g.refresh_().raw, R = g.CALCUL_.compute(raw, g.CALCUL_.merge(g.CALCUL_.DEFAULTS, null), { noAge: true });
+  assert.deepEqual(JSON.parse(JSON.stringify(g.CALCUL_.direction(raw, R))), { net: 307000, str: 5000 });
 });

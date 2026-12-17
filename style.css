@@ -71,6 +71,16 @@ main{padding:24px 28px 64px;display:flex;flex-direction:column;gap:20px;min-widt
 .tile .l{font-size:12px;font-weight:600;color:var(--mu);text-transform:uppercase;letter-spacing:.04em}
 .tile .v{font-size:28px;font-weight:700;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
 .tile.sm .v{font-size:22px}
+.dirb{display:flex;flex-direction:column;gap:6px;margin-bottom:16px}
+.dir{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:12px}
+.dir .tile{padding:12px 14px;gap:4px}
+.dir .tile .v{font-size:20px}
+.dir .tile .v small{font-size:12px;font-weight:600;color:var(--mu)}
+.dir .e{font-size:12.5px;font-weight:600;line-height:1.35}
+.dir .e .mu,.dir .e.mu{color:var(--mu);font-weight:400}
+.dir .e.teal{color:#017E84}.dir .e.red{color:#B42318}
+@media (max-width:1400px){.dir{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media (max-width:640px){.dir{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .tile .s{font-size:13px;color:var(--mu);line-height:1.4}
 /* Graphiques */
 .legend{display:flex;flex-wrap:wrap;gap:20px;font-size:13px;color:#3A3A3F;align-items:center}
