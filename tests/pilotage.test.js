@@ -50,6 +50,8 @@ function odooFictif() {
     if (model === 'account.move.line') {
       const dom = args[0];
       if (dom.some((t) => t[0] === 'date' && t[1] === '>=')) return [];
+      if (dom.some((t) => t[0] === 'account_id.account_type')) return [{ 'balance:sum': -300000 }];
+      if (dom.some((t) => t[0] === 'date' && t[1] === '<=')) return [{ 'balance:sum': 500000 }];
       return [{ account_id: [1767, 'x'], 'balance:sum': 300000 }, { account_id: [1874, 'x'], 'balance:sum': 100000 }, { account_id: [1858, 'x'], 'balance:sum': 5000 }];
     }
     if (model === 'account.payment') return [
@@ -64,6 +66,16 @@ function odooFictif() {
       { id: 61, move_type: 'in_invoice', partner_id: [2, 'FOURN B'], invoice_date: AUJ, invoice_date_due: jour(60), amount_residual: 50000, amount_residual_signed: -50000 },
       { id: 62, move_type: 'in_refund', partner_id: [2, 'FOURN B'], invoice_date: AUJ, invoice_date_due: AUJ, amount_residual: 1000, amount_residual_signed: 1000 }];
     if (model === 'res.currency.rate') return [];
+    // Lectures pour Pilotage (CA, marge, devis, stock)
+    if (model === 'account.invoice.report' && args[0].some((t) => t[0] === 'move_type' && t[1] === 'in')) {
+      const d = args[0].find((t) => t[0] === 'invoice_date' && t[1] === '>=')[2], f = args[0].find((t) => t[0] === 'invoice_date' && t[1] === '<=')[2];
+      const l = []; let m = d.slice(0, 7);
+      while (m <= f.slice(0, 7)) { l.push({ 'invoice_date:month': [m + '-01', m], 'price_subtotal:sum': 600000, 'price_margin:sum': 210000 }); const a = +m.slice(0, 4), n = +m.slice(5, 7); m = n === 12 ? (a + 1) + '-01' : a + '-' + String(n + 1).padStart(2, '0'); }
+      return l;
+    }
+    if (model === 'account.invoice.report') return [{ product_id: [1, 'A'], __count: 3 }];
+    if (model === 'sale.order') return [{ __count: 40, 'amount_untaxed:sum': 52000 }];
+    if (model === 'stock.quant') return [{ product_id: [1, 'A'], value: 1000 }, { product_id: [2, 'B'], value: 250 }];
     throw new Error('modèle non simulé ' + model);
   } };
 }
@@ -105,4 +117,23 @@ test('pilotage : test de la clé', () => {
   o.uid = false;
   assert.match(g.appel({ action: 'pilotage', secret: 'S', test: true }).cle.texte, /refuse/);
   assert.ok(!JSON.stringify(t).includes('CLE-ODOO-SECRETE'));
+});
+
+test('pilotage : lectures Odoo pour Pilotage (commercial, CA/marge, historique), lecture seule', () => {
+  const g = relais(odooFictif(), {}); g.props.PILOTAGE_SECRET = 'S';
+  const r = g.appel({ action: 'pilotage', secret: 'S', commercial: true });
+  assert.ok(r.ok, r.error);
+  assert.deepEqual(r.commercial.erreurs, []);
+  assert.deepEqual(r.commercial.valeurs, { ca: 600000, mg: 35, dv: 40, dvMontant: 52000, vs: 1250, sd: 250 });
+  assert.ok(r.kpi.dispo > 0, 'les chiffres trésorerie restent là');
+  assert.equal(g.appel({ action: 'pilotage', secret: 'S' }).commercial, undefined, 'commercial seulement sur demande');
+  const c = g.appel({ action: 'pilotage', secret: 'S', odoo: 'camarge', debut: '2026-11-01', fin: '2026-11-30' });
+  assert.deepEqual(c.camarge, { '2026-11': { ca: 600000, marge: 210000 } });
+  const h = g.appel({ action: 'pilotage', secret: 'S', odoo: 'historique', liste: ['2026-11', '2026-10'] });
+  assert.deepEqual(h.historique, { '2026-11': { ca: 600000, mg: 35, net: 200000 }, '2026-10': { ca: 600000, mg: 35, net: 200000 } });
+  assert.match(g.appel({ action: 'pilotage', secret: 'S', odoo: 'historique', liste: ['x'] }).error, /Mois invalides/);
+  assert.match(g.appel({ action: 'pilotage', secret: 'S', odoo: 'camarge', debut: '1=1' }).error, /Dates invalides/);
+  assert.match(g.appel({ action: 'pilotage', secret: 'faux', odoo: 'historique', liste: ['2026-11'] }).error, /Pilotage refusé/);
+  assert.ok(g.appels.every(([, m]) => ['search_read', 'search_count', 'formatted_read_group'].includes(m)), 'lecture seule');
+  assert.ok(!JSON.stringify([r, c, h]).includes('CLE-ODOO-SECRETE'));
 });
