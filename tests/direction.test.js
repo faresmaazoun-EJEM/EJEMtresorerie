@@ -34,7 +34,7 @@ function relais(odoo, fichiers) {
     } }
   };
   vm.createContext(ctx);
-  ['Code.gs', 'Calcul.gs', 'Direction.gs'].forEach((f) => vm.runInContext(fs.readFileSync(__dirname + '/../relais/' + f, 'utf8'), ctx));
+  ['Code.gs', 'Calcul.gs', 'Direction.gs', 'Widget.gs'].forEach((f) => vm.runInContext(fs.readFileSync(__dirname + '/../relais/' + f, 'utf8'), ctx));
   ctx.appel = (q) => JSON.parse(ctx.doPost({ postData: { contents: JSON.stringify(q) } }).t);
   Object.assign(ctx, { props, appels, fichiers, declencheurs });
   return ctx;
@@ -145,4 +145,26 @@ test('la page et le relais calculent pareil « trésorerie − dettes » et « t
   const g = relais(odooFictif(), {});
   const raw = g.refresh_().raw, R = g.CALCUL_.compute(raw, g.CALCUL_.merge(g.CALCUL_.DEFAULTS, null), { noAge: true });
   assert.deepEqual(JSON.parse(JSON.stringify(g.CALCUL_.direction(raw, R))), { net: 307000, str: 5000 });
+});
+
+test('Actualiser écrit le résumé du widget iPhone : petit, sans secret, mêmes chiffres que la page', () => {
+  const fichiers = {}, g = relais(odooFictif(), fichiers);
+  const raw = g.refresh_().raw, w = JSON.parse(fichiers['ejem-tresorerie-widget.json']);
+  const R = g.CALCUL_.compute(raw, g.CALCUL_.merge(g.CALCUL_.DEFAULTS, null), { noAge: true }), d = g.CALCUL_.direction(raw, R);
+  assert.equal(w.at, raw.readAt);
+  assert.equal(w.solde, Math.round(R.totalStart));
+  assert.equal(w.abc, 300000); assert.equal(w.att, 100000);
+  assert.equal(w.pb, Math.round(R.pbP.v)); assert.equal(w.pbDate, R.pbP.d);
+  assert.equal(w.jours, Math.round(R.jours));
+  assert.equal(w.dir.ca, 600000); assert.equal(w.dir.mg, 35); assert.equal(w.dir.net, d.net); assert.equal(w.dir.str, d.str);
+  assert.ok(w.alertes.every((t) => !/[<>]/.test(t)), 'alertes sans HTML');
+  if (process.env.MONTRER) console.log(JSON.stringify(w));
+  assert.ok(JSON.stringify(w).length < 4000);
+  assert.ok(!JSON.stringify(w).includes('CLE-ODOO-SECRETE'));
+});
+
+test('une panne du résumé widget n\'empêche pas l\'actualisation', () => {
+  const g = relais(odooFictif(), {});
+  g.resumeWidget_ = () => { throw new Error('panne'); };
+  assert.ok(g.refresh_().ok);
 });
