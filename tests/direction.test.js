@@ -157,7 +157,7 @@ test('Actualiser écrit le résumé du widget iPhone : petit, sans secret, même
   g.refresh_(); // la 2e lecture met à jour le même brouillon
   assert.equal(Object.keys(g.brouillons).length, 1);
   const b = g.brouillons.r1;
-  assert.equal(b.a, 'moi@test'); assert.equal(b.s, 'EJEM Trésorerie – widget');
+  assert.equal(b.a, ''); assert.equal(b.s, 'EJEM Trésorerie – widget');
   assert.ok(b.c.startsWith('EJEMW1 {'));
   const w = JSON.parse(b.c.slice(7));
   const R = g.CALCUL_.compute(raw, g.CALCUL_.merge(g.CALCUL_.DEFAULTS, null), { noAge: true }), d = g.CALCUL_.direction(raw, R);

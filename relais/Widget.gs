@@ -1,7 +1,7 @@
 /**
  * EJEM Trésorerie – résumé pour le widget iPhone (Claude).
  * À chaque lecture d'Odoo (bouton Actualiser, photo du lundi, photo du mois), le relais tient à jour UN brouillon Gmail
- * « EJEM Trésorerie – widget » dans la boîte de Fares (adressé à lui-même, jamais envoyé) avec les chiffres que le widget
+ * « EJEM Trésorerie – widget » dans la boîte de Fares (sans destinataire, jamais envoyé) avec les chiffres que le widget
  * affiche. Le widget le lit avec le connecteur Gmail de Fares (list_drafts, lecture seule). Ni clé ni code d'accès dedans.
  * Une panne ici n'empêche jamais l'actualisation de la page.
  */
@@ -34,7 +34,7 @@ function resumeWidget_(raw, P) {
 
 /** Écrit (ou met à jour) le brouillon lu par le widget. */
 function ecrireBrouillonWidget_(resume) {
-  var p = PropertiesService.getScriptProperties(), moi = Session.getEffectiveUser().getEmail();
+  var p = PropertiesService.getScriptProperties(), moi = ''; // sans destinataire : jamais envoyé
   var corps = WIDGET_MARQUE + ' ' + JSON.stringify(resume), id = p.getProperty('WIDGET_DRAFT_ID'), d = null;
   if (id) { try { d = GmailApp.getDraft(id); } catch (e) { d = null; } }
   if (d) { d.update(moi, WIDGET_SUJET, corps); return; }
@@ -55,6 +55,7 @@ function ecrireResumeWidget_(raw) {
 function autoriserWidget() {
   var raw = readFile_('derniere-lecture.json');
   if (!raw) throw new Error('Aucune lecture : cliquez d\'abord sur Actualiser dans l\'appli.');
-  ecrireResumeWidget_(JSON.parse(raw));
+  var saved = readFile_('parametres.json');
+  ecrireBrouillonWidget_(resumeWidget_(JSON.parse(raw), CALCUL_.merge(CALCUL_.DEFAULTS, saved ? JSON.parse(saved) : null)));
   return 'Brouillon « ' + WIDGET_SUJET + ' » à jour.';
 }
