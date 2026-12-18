@@ -1,11 +1,12 @@
 /**
  * EJEM Trésorerie – résumé pour le widget iPhone (Claude).
- * À chaque lecture d'Odoo (bouton Actualiser, photo du lundi, photo du mois), le relais écrit dans le dossier Drive privé
- * un petit fichier « ejem-tresorerie-widget.json » avec les chiffres que le widget affiche. Le widget le lit avec le
- * connecteur Google Drive de Fares (lecture seule). Ce fichier ne contient ni clé ni code d'accès.
+ * À chaque lecture d'Odoo (bouton Actualiser, photo du lundi, photo du mois), le relais tient à jour UN brouillon Gmail
+ * « EJEM Trésorerie – widget » dans la boîte de Fares (adressé à lui-même, jamais envoyé) avec les chiffres que le widget
+ * affiche. Le widget le lit avec le connecteur Gmail de Fares (list_drafts, lecture seule). Ni clé ni code d'accès dedans.
  * Une panne ici n'empêche jamais l'actualisation de la page.
  */
-var WIDGET_FICHIER = 'ejem-tresorerie-widget.json';
+var WIDGET_SUJET = 'EJEM Trésorerie – widget';
+var WIDGET_MARQUE = 'EJEMW1';
 
 function widgetTexte_(s, n) { return String(s == null ? '' : s).replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim().slice(0, n); }
 function widgetR0_(x) { return isFinite(x) ? Math.round(x) : null; }
@@ -31,11 +32,29 @@ function resumeWidget_(raw, P) {
   };
 }
 
+/** Écrit (ou met à jour) le brouillon lu par le widget. */
+function ecrireBrouillonWidget_(resume) {
+  var p = PropertiesService.getScriptProperties(), moi = Session.getEffectiveUser().getEmail();
+  var corps = WIDGET_MARQUE + ' ' + JSON.stringify(resume), id = p.getProperty('WIDGET_DRAFT_ID'), d = null;
+  if (id) { try { d = GmailApp.getDraft(id); } catch (e) { d = null; } }
+  if (d) { d.update(moi, WIDGET_SUJET, corps); return; }
+  d = GmailApp.createDraft(moi, WIDGET_SUJET, corps);
+  p.setProperty('WIDGET_DRAFT_ID', d.getId());
+}
+
 /** Appelé par refresh_ après l'écriture de derniere-lecture.json. */
 function ecrireResumeWidget_(raw) {
   try {
     var saved = readFile_('parametres.json');
     var P = CALCUL_.merge(CALCUL_.DEFAULTS, saved ? JSON.parse(saved) : null);
-    writeFile_(folder_(), WIDGET_FICHIER, JSON.stringify(resumeWidget_(raw, P)));
+    ecrireBrouillonWidget_(resumeWidget_(raw, P));
   } catch (e) { /* le widget garde le résumé précédent */ }
+}
+
+/** À lancer UNE fois depuis l'éditeur (Exécuter) : autorise Gmail et crée le brouillon avec la dernière lecture. */
+function autoriserWidget() {
+  var raw = readFile_('derniere-lecture.json');
+  if (!raw) throw new Error('Aucune lecture : cliquez d\'abord sur Actualiser dans l\'appli.');
+  ecrireResumeWidget_(JSON.parse(raw));
+  return 'Brouillon « ' + WIDGET_SUJET + ' » à jour.';
 }

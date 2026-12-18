@@ -16,7 +16,11 @@ function relais(odoo, fichiers) {
   const iter = (l) => { let i = 0; return { hasNext: () => i < l.length, next: () => l[i++] }; };
   const dossier = { getId: () => 'D', getFilesByName: (n) => iter(n in fichiers ? [fichier(n)] : []), getFiles: () => iter(Object.keys(fichiers).map(fichier)),
     createFile: (n, c) => { fichiers[n] = c; } };
+  const brouillons = {};
   const ctx = {
+    Session: { getEffectiveUser: () => ({ getEmail: () => 'moi@test' }) },
+    GmailApp: { getDraft: (id) => { if (!brouillons[id]) throw new Error('absent'); return { update: (a, s, c) => { brouillons[id] = { a, s, c }; } }; },
+      createDraft: (a, s, c) => { const id = 'r' + (Object.keys(brouillons).length + 1); brouillons[id] = { a, s, c }; return { getId: () => id }; } },
     console, JSON, Math, Date, String, Number, Object, Array, Error, Float64Array, isFinite, parseFloat, parseInt, Infinity,
     PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props[k] || null, setProperty: (k, v) => { props[k] = v; }, deleteProperty: (k) => { delete props[k]; } }) },
     DriveApp: { getFolderById: () => dossier, createFolder: () => dossier },
@@ -36,7 +40,7 @@ function relais(odoo, fichiers) {
   vm.createContext(ctx);
   ['Code.gs', 'Calcul.gs', 'Direction.gs', 'Widget.gs'].forEach((f) => vm.runInContext(fs.readFileSync(__dirname + '/../relais/' + f, 'utf8'), ctx));
   ctx.appel = (q) => JSON.parse(ctx.doPost({ postData: { contents: JSON.stringify(q) } }).t);
-  Object.assign(ctx, { props, appels, fichiers, declencheurs });
+  Object.assign(ctx, { props, appels, fichiers, declencheurs, brouillons });
   return ctx;
 }
 
@@ -148,10 +152,16 @@ test('la page et le relais calculent pareil « trésorerie − dettes » et « t
 });
 
 test('Actualiser écrit le résumé du widget iPhone : petit, sans secret, mêmes chiffres que la page', () => {
-  const fichiers = {}, g = relais(odooFictif(), fichiers);
-  const raw = g.refresh_().raw, w = JSON.parse(fichiers['ejem-tresorerie-widget.json']);
+  const g = relais(odooFictif(), {});
+  const raw = g.refresh_().raw;
+  g.refresh_(); // la 2e lecture met à jour le même brouillon
+  assert.equal(Object.keys(g.brouillons).length, 1);
+  const b = g.brouillons.r1;
+  assert.equal(b.a, 'moi@test'); assert.equal(b.s, 'EJEM Trésorerie – widget');
+  assert.ok(b.c.startsWith('EJEMW1 {'));
+  const w = JSON.parse(b.c.slice(7));
   const R = g.CALCUL_.compute(raw, g.CALCUL_.merge(g.CALCUL_.DEFAULTS, null), { noAge: true }), d = g.CALCUL_.direction(raw, R);
-  assert.equal(w.at, raw.readAt);
+  assert.ok(w.at >= raw.readAt);
   assert.equal(w.solde, Math.round(R.totalStart));
   assert.equal(w.abc, 300000); assert.equal(w.att, 100000);
   assert.equal(w.pb, Math.round(R.pbP.v)); assert.equal(w.pbDate, R.pbP.d);
@@ -167,4 +177,13 @@ test('une panne du résumé widget n\'empêche pas l\'actualisation', () => {
   const g = relais(odooFictif(), {});
   g.resumeWidget_ = () => { throw new Error('panne'); };
   assert.ok(g.refresh_().ok);
+});
+
+test('autoriserWidget (lancé une fois dans l\'éditeur) crée le brouillon depuis la dernière lecture', () => {
+  const fichiers = {}, g = relais(odooFictif(), fichiers);
+  g.refresh_();
+  delete g.props.WIDGET_DRAFT_ID; for (const k in g.brouillons) delete g.brouillons[k];
+  assert.match(g.autoriserWidget(), /Brouillon/);
+  assert.equal(Object.keys(g.brouillons).length, 1);
+  assert.throws(() => relais(odooFictif(), {}).autoriserWidget(), /Actualiser/);
 });
