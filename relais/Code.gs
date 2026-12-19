@@ -354,6 +354,7 @@ function refresh_() {
   try { raw.direction = lectureDirection_(function (mo, me, a, k) { return odoo_(c, uid, mo, me, a, k); }, today); }
   catch (e) { raw.direction = { erreurs: ['Chiffres direction : ' + e.message] }; }
   writeFile_(folder_(), 'derniere-lecture.json', JSON.stringify(raw));
+  ecrireResumeWidget_(raw); // résumé pour le widget iPhone (Widget.gs)
   return { ok: true, raw: raw, photos: listPhotos_() };
 }
 
