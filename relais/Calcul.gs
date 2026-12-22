@@ -51,6 +51,27 @@ function merge(def, saved) {
   return out;
 }
 function shortName(s) { s = String(s || '').replace(/\b(STE|STÉ|SARL|SA|SUARL|LTD|A\.?Ş\.?|TUNISIE|TUNISIA|SOCIETE|SOCIÉTÉ)\b\.?/gi, '').replace(/\s+/g, ' ').trim(); return s.split(' ').slice(0, 2).join(' ').slice(0, 16); }
+function deduire(invoices, payments) {
+  var TYPE = { 'in/customer': 'out_invoice', 'out/customer': 'out_refund', 'out/supplier': 'in_invoice', 'in/supplier': 'in_refund' };
+  var inv = invoices.map(function (m) { return Object.assign({}, m); }), touche = {}, details = [];
+  var ordre = inv.slice().sort(function (a, b) { return (a.due || '') < (b.due || '') ? -1 : (a.due || '') > (b.due || '') ? 1 : 0; });
+  var reste = payments.filter(function (p) { return p.libre >= 0.01; }).map(function (p) { return { p: p, tnd: p.libre, dev: p.libreDev || 0, pris: 0 }; });
+  [true, false].forEach(function (exact) {
+    reste.forEach(function (q) {
+      for (var i = 0; i < ordre.length && q.tnd >= 0.01; i++) {
+        var m = ordre[i], p = q.p;
+        if (m.type !== TYPE[p.dir + '/' + p.partnerType] || (m.commercialId || m.partnerId) !== (p.commercialId || p.partnerId)) continue;
+        var meme = !!q.dev && p.currency === m.currency, a = meme ? q.dev : q.tnd, b = meme ? m.residual : m.residualTnd;
+        if (b < 0.01 || (exact && Math.abs(a - b) >= 0.01)) continue;
+        var u = Math.min(a, b), k = 1 - u / b, avant = m.residualTnd;
+        m.residual = Math.round(m.residual * k * 1000) / 1000; m.residualTnd = Math.round(m.residualTnd * k * 1000) / 1000; touche[m.id] = 1;
+        q.pris += avant - m.residualTnd; q.tnd *= 1 - u / a; q.dev *= 1 - u / a;
+      }
+    });
+  });
+  reste.forEach(function (q) { if (q.pris >= 1) details.push({ p: q.p, amount: q.pris }); });
+  return { invoices: inv.filter(function (m) { return !touche[m.id] || m.residualTnd >= 0.01; }), details: details };
+}
 function compute(raw, P, opts) {
   opts = opts || {};
   var today = opts.today || raw.today;
@@ -90,9 +111,12 @@ function compute(raw, P, opts) {
       label: (p.number || p.name), partner: p.partner, partnerId: p.partnerId, client: p.dir === 'in', traite: isTraite && p.dir === 'in', src: p });
   });
 
+  // Factures ouvertes, sans la part déjà couverte par un paiement compté ci-dessus
+  var net = deduire(raw.invoices || [], flows.map(function (f) { return f.src; })), invoices = net.invoices;
+
   // Retard moyen par client (factures échues ouvertes de moins de X jours)
   var lagSum = {}, lagW = {};
-  (raw.invoices || []).forEach(function (m) {
+  invoices.forEach(function (m) {
     if (m.type !== 'out_invoice') return;
     var age = -idx(m.due);
     if (age > 0 && age <= P.exclusionClients) { lagSum[m.partnerId] = (lagSum[m.partnerId] || 0) + age * m.residualTnd; lagW[m.partnerId] = (lagW[m.partnerId] || 0) + m.residualTnd; }
@@ -102,7 +126,7 @@ function compute(raw, P, opts) {
   // Factures et avoirs
   var rates = raw.rates || {};
   var aging = [0, 0, 0, 0], overdueByClient = {};
-  (raw.invoices || []).forEach(function (m) {
+  invoices.forEach(function (m) {
     var i = idx(m.due);
     if (m.type === 'out_invoice') {
       var d, age = -i;
@@ -317,9 +341,11 @@ function compute(raw, P, opts) {
     if (a.manualDate && diffDays(a.manualDate, today) > A.ecartJours) alerts.push({ lvl: 'o', txt: 'Solde saisi de ' + esc(a.label) + ' daté du ' + dmy(a.manualDate) + ' : à mettre à jour.' });
   });
   if (raw.readAt && !opts.noAge) { var hrs = (Date.now() - new Date(raw.readAt).getTime()) / 3600000; if (hrs > A.donneesHeures) alerts.push({ lvl: 'o', txt: 'Données Odoo lues il y a ' + Math.floor(hrs) + ' h : cliquer sur « Actualiser ».' }); }
+  if (net.details.length) alerts.push({ lvl: 'i', txt: tnd(net.details.reduce(function (s, x) { return s + x.amount; }, 0)) + ' de factures ouvertes déjà couvertes par ' + net.details.length + ' paiement(s) en cours non lettré(s) dans Odoo, comptés une seule fois : ' +
+    net.details.slice().sort(function (a, b) { return b.amount - a.amount; }).slice(0, 5).map(function (x) { return esc(x.p.partner) + ' (' + fmt(x.amount) + ')'; }).join(', ') + (net.details.length > 5 ? '…' : '') + '. À lettrer dans Odoo.' });
   if (stale.length) alerts.push({ lvl: 'i', txt: stale.length + ' paiement(s) « en cours » de plus de ' + P.staleDays + ' jours ne sont pas comptés (souvent déjà passés en banque) : ' + tnd(stale.reduce(function (s, p) { return s + p.amount; }, 0)) + '. Voir « Traites et clients ».' });
 
-  return { today: today, start: start, odooBal: odooBal, manualUsed: manualUsed, totalStart: totalStart, N: N, P: Pp, totN: totN, totP: totP,
+  return { today: today, invoices: invoices, start: start, odooBal: odooBal, manualUsed: manualUsed, totalStart: totalStart, N: N, P: Pp, totN: totN, totP: totP,
     flows: flows, stale: stale, excluded: excluded, overdueTraites: overdueTraites, oldClient: oldClient, aging: aging,
     overdueByClient: overdueByClient, avgOut: avgOut, matelas: matelas, pbN: pbN, pbP: pbP, jours: avgOut ? totalStart / avgOut : Infinity,
     reco: reco, monthLow: monthLow, monthLowP: monthLowP, payPlan: payPlan, ioMonth: ioMonth, ioWeeks: ioWeeks, eom: eom, daily: daily, weekly: weekly, monthly: monthly, top5: top5, top5Share: clientIn ? top5Sum / clientIn : 0, clientIn: clientIn,
@@ -327,7 +353,7 @@ function compute(raw, P, opts) {
 }
 function direction(raw, R) {
   var somme = function (f) { return R.flows.filter(f).reduce(function (t, x) { return t + Math.abs(x.amt); }, 0); };
-  var dettes = (raw.invoices || []).reduce(function (t, m) { return t + (m.type === 'in_invoice' ? m.residualTnd : m.type === 'in_refund' ? -m.residualTnd : 0); }, 0) + somme(function (f) { return f.src && f.src.dir === 'out'; });
+  var dettes = (R.invoices || raw.invoices || []).reduce(function (t, m) { return t + (m.type === 'in_invoice' ? m.residualTnd : m.type === 'in_refund' ? -m.residualTnd : 0); }, 0) + somme(function (f) { return f.src && f.src.dir === 'out'; });
   return { net: Math.round(R.totalStart - dettes), str: Math.round(somme(function (f) { return f.kind === 'Traite client' && f.d < 30; }) - somme(function (f) { return f.kind === 'Traite fournisseur' && f.d < 30; })) };
 }
 return { compute: compute, direction: direction, DEFAULTS: DEFAULTS, merge: merge, addDays: addDays, diffDays: diffDays };
