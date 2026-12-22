@@ -324,19 +324,34 @@ function refresh_() {
         amount: round3_(Math.abs(p.amount_company_currency_signed || p.amount)), partner: m2oName_(p.partner_id),
         partnerId: m2o_(p.partner_id), journalId: m2o_(p.journal_id), method: method, date: p.date,
         due: p.traite_due_date || null, number: p.traite_number || '', bordereau: m2oName_(p.x_studio_bordereau_versement_traite),
-        memo: p.memo || '' };
+        memo: p.memo || '', currency: m2oName_(p.currency_id) || 'TND' };
     });
+  // Part de chaque paiement pas encore lettrée avec une facture : la page la déduit des factures ouvertes (pas de double comptage)
+  var libres = {};
+  odoo_(c, uid, 'account.move.line', 'search_read',
+    [[['payment_id', 'in', payments.map(function (p) { return p.id; })], ['parent_state', '=', 'posted'], ['reconciled', '=', false],
+      ['account_id.account_type', 'in', ['asset_receivable', 'liability_payable']]]],
+    { fields: ['payment_id', 'partner_id', 'amount_residual', 'amount_residual_currency'] })
+    .forEach(function (l) {
+      var x = libres[m2o_(l.payment_id)] || (libres[m2o_(l.payment_id)] = { tnd: 0, dev: 0 });
+      x.tnd += l.amount_residual || 0; x.dev += l.amount_residual_currency || 0; x.tiers = m2o_(l.partner_id);
+    });
+  payments.forEach(function (p) {
+    var x = libres[p.id] || { tnd: 0, dev: 0 };
+    p.libre = round3_(Math.abs(x.tnd)); p.libreDev = round3_(Math.abs(x.dev)); p.commercialId = x.tiers || p.partnerId;
+  });
 
   // 5. Factures et avoirs ouverts (clients et fournisseurs)
   var invoices = odoo_(c, uid, 'account.move', 'search_read',
     [[['state', '=', 'posted'], ['move_type', 'in', ['out_invoice', 'out_refund', 'in_invoice', 'in_refund']],
       ['payment_state', 'in', ['not_paid', 'partial']]]],
     { fields: ['id', 'name', 'move_type', 'partner_id', 'invoice_date', 'invoice_date_due', 'amount_residual',
-      'amount_residual_signed', 'currency_id', 'ref'] })
+      'amount_residual_signed', 'currency_id', 'ref', 'commercial_partner_id'] })
     .map(function (m) {
       return { id: m.id, name: m.name, type: m.move_type, partner: m2oName_(m.partner_id), partnerId: m2o_(m.partner_id),
         date: m.invoice_date, due: m.invoice_date_due || m.invoice_date, residual: round3_(m.amount_residual),
-        residualTnd: round3_(Math.abs(m.amount_residual_signed)), currency: m2oName_(m.currency_id) || 'TND', ref: m.ref || '' };
+        residualTnd: round3_(Math.abs(m.amount_residual_signed)), currency: m2oName_(m.currency_id) || 'TND', ref: m.ref || '',
+          commercialId: m2o_(m.commercial_partner_id) || m2o_(m.partner_id) };
     });
 
   // 6. Derniers taux de change (USD, EUR)

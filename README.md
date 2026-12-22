@@ -15,3 +15,7 @@ EJEM Pilotage a été supprimé le 17/12/2026 : ses chiffres de direction sont e
 - Comparaison : CA au même jour du mois dernier, marge du mois dernier complet, les autres avec la photo prise le 1er de chaque mois à 6 h (déclencheur `photoDuMois`, fichier `mois-AAAA-MM.json` du dossier Drive privé). Sans photo, « trésorerie − dettes » est relu dans la comptabilité (≈).
 - `relais/Calcul.gs` est **généré** à partir de `app.js` : après tout changement du calcul, lancer `npm run calcul`, puis `npm test`.
 - Dans le projet Apps Script : fichiers `Code.gs`, `Calcul.gs`, `Direction.gs` (supprimer `Pilotage.gs`), puis déployer une nouvelle version.
+
+## Paiements en cours et factures ouvertes
+
+Un paiement « en cours » pas encore lettré dans Odoo laisse sa facture ouverte. Le relais lit la part non lettrée de chaque paiement et `deduire()` (`app.js`) la retire des factures ouvertes du même partenaire : même montant d'abord, puis la plus ancienne échéance. Seuls les paiements comptés dans la prévision sont déduits ; pour un paiement « à vérifier » ou exclu, c'est la facture qui reste comptée. Une information du tableau de bord nomme les paiements à lettrer.

@@ -187,3 +187,15 @@ test('autoriserWidget (lancé une fois dans l\'éditeur) crée le brouillon depu
   assert.equal(Object.keys(g.brouillons).length, 1);
   assert.throws(() => relais(odooFictif(), {}).autoriserWidget(), /Actualiser/);
 });
+
+test('Actualiser lit la part non lettrée des paiements : la facture déjà payée ne compte plus deux fois', () => {
+  const o = odooFictif(), lire = o.lire;
+  o.lire = (model, method, args) => model === 'account.move.line' && args[0].some((t) => t[0] === 'payment_id')
+    ? [{ payment_id: [4, 'P4'], partner_id: [2, 'FOURN B'], amount_residual: 4000, amount_residual_currency: 4000 }] : lire(model, method, args);
+  const g = relais(o, {}), raw = g.refresh_().raw;
+  assert.deepEqual(raw.payments.map((p) => p.libre), [0, 0, 0, 4000]);
+  const R = g.CALCUL_.compute(raw, g.CALCUL_.merge(g.CALCUL_.DEFAULTS, null), { noAge: true });
+  assert.deepEqual(Array.from(R.payPlan, (x) => x.amt), [26000, 50000]);
+  assert.equal(g.CALCUL_.direction(raw, R).net, 311000, '4 000 de dettes comptées une seule fois');
+  assert.ok(g.appels.every(([, m]) => LECTURE.includes(m)), 'lecture seule');
+});

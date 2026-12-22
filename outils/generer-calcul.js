@@ -12,7 +12,7 @@ function bloc(debut, fin) {
   let j = i; while (!lignes[j].startsWith(fin) && !(j === i && lignes[i].trim().endsWith('}'))) j++;
   return lignes.slice(i, j + 1).join('\n');
 }
-const fonctions = ['esc', 'clone', 'fmt', 'tnd', 'pad', 'parseD', 'isoD', 'addDays', 'diffDays', 'dm', 'dmy', 'num', 'merge', 'shortName', 'compute', 'direction'];
+const fonctions = ['esc', 'clone', 'fmt', 'tnd', 'pad', 'parseD', 'isoD', 'addDays', 'diffDays', 'dm', 'dmy', 'num', 'merge', 'shortName', 'deduire', 'compute', 'direction'];
 const morceaux = [bloc('var H = ', null), bloc('var MOIS = ', null), bloc('var DEFAULTS = ', '};')].concat(fonctions.map((f) => bloc('function ' + f + '(', '}')));
 
 function generer() {
