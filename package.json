@@ -1,5 +1,5 @@
 {
   "name": "ejem-tresorerie",
   "private": true,
-  "scripts": { "test": "node --test tests/*.test.js", "calcul": "node outils/generer-calcul.js" }
+  "scripts": { "test": "node --test tests/*.test.js bureau/tests/*.test.js", "calcul": "node outils/generer-calcul.js" }
 }
