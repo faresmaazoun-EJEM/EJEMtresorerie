@@ -11,7 +11,7 @@ function google(props) {
     CacheService: { getScriptCache: () => ({ get: (k) => cache[k] || null, put: (k, v) => { cache[k] = v; }, remove: (k) => { delete cache[k]; }, getAll: (l) => Object.fromEntries(l.filter((k) => cache[k]).map((k) => [k, cache[k]])), putAll: (o) => Object.assign(cache, o) }) },
     LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) }, ScriptApp: { getOAuthToken: () => 'J', getProjectTriggers: () => [] },
     ContentService: { MimeType: { JSON: 1 }, createTextOutput: (t) => ({ t, setMimeType() { return this; } }) },
-    Utilities: { getUuid: () => crypto.randomUUID(), DigestAlgorithm: {}, Charset: {}, computeDigest: (a, s) => octets(crypto.createHash('sha256').update(s).digest()), computeHmacSha256Signature: (s, k) => octets(crypto.createHmac('sha256', k).update(s).digest()),
+    Utilities: { sleep() {}, getUuid: () => crypto.randomUUID(), DigestAlgorithm: {}, Charset: {}, computeDigest: (a, s) => octets(crypto.createHash('sha256').update(s).digest()), computeHmacSha256Signature: (s, k) => octets(crypto.createHmac('sha256', k).update(s).digest()),
       base64DecodeWebSafe: (s) => Buffer.from(s, 'base64url'), newBlob: (x) => ({ getDataAsString: () => Buffer.from(x).toString('utf8'), getBytes: () => Buffer.from(x) }),
       formatDate: (d, tz, f) => { const s = new Date(+d + (tz === 'UTC' ? 0 : 3600000)).toISOString(); return f.length > 10 ? s.slice(0, 19).replace('T', ' ') : s.slice(0, 10); } } };
 }
@@ -115,4 +115,9 @@ test('liaison : secret créé par le relais Bureau, accepté une seule fois, seu
   t.relierBureau(); g.lier_(); assert.equal(g.props.BUREAU_SECRET, pt.BUREAU_SECRET); assert.ok(pt.BUREAU_SECRET.length >= 64);
   assert.equal(poste(t, { action: 'bureau', lier: 'a'.repeat(72) }).ok, false, 'pas deux fois');
   t.relierBureau(); pt.BUREAU_ATTENTE = String(Date.now() - 1); assert.equal(poste(t, { action: 'bureau', lier: 'a'.repeat(72) }).ok, false, 'délai passé');
+});
+test('Gmail refuse un mail (trop de demandes) : il est redemandé, et signalé s’il manque encore', () => {
+  const essaie = (refus) => { const g = relais(), f = g.UrlFetchApp.fetchAll; let n = 0; g.UrlFetchApp.fetchAll = (l) => (n++ < refus ? l.map(() => ({ getResponseCode: () => 403 })) : f(l)); return poste(g, { action: 'page', jeton: poste(g, { action: 'login', code: 'mon-code' }).jeton }); };
+  const a = essaie(2); assert.equal(a.jours[a.auj].dech.length, 1); assert.equal(a.erreurs.length, 0);
+  assert.match(essaie(99).erreurs[0], /1 mail/);
 });
