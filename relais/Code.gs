@@ -38,6 +38,7 @@ function doPost(e) {
     var action = req.action;
     ensureSetup_();
     if (action === 'login') return json_(login_(String(req.code || '')));
+    if (action === 'bureau') return json_(bureau_(req)); // appli Bureau animé : secret partagé, lecture seule (Bureau.gs)
     checkToken_(req.token);
     if (action === 'data') return json_(getData_());
     if (action === 'refresh') return json_(refresh_());
