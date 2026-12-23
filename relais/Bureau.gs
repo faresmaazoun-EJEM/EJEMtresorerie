@@ -2,9 +2,23 @@
  * EJEM Trésorerie – action « bureau » pour l'appli Bureau animé (compte contact@ejem.tn).
  * Donne en LECTURE SEULE l'activité du jour lue dans Odoo : factures, BL, retours, avoirs, annulations, congés, fins de contrat.
  * Ne renvoie jamais la clé Odoo, ni un solde, un montant, un salaire, un motif de congé.
- * Protégé par le secret partagé BUREAU_SECRET (propriété du script, la même valeur dans les deux projets).
+ * Protégé par le secret partagé BUREAU_SECRET, créé par le relais Bureau et reçu une seule fois :
+ * exécuter relierBureau() ici, puis tester() dans le projet Bureau dans les 15 minutes. Personne n'a à le copier.
  */
+function relierBureau() {
+  var p = PropertiesService.getScriptProperties(); p.deleteProperty('BUREAU_SECRET');
+  p.setProperty('BUREAU_ATTENTE', String(Date.now() + 15 * 60000)); console.log('Prêt : lance tester() dans le projet Bureau dans les 15 minutes.');
+}
+function bureauLier_(secret) {
+  var verrou = LockService.getScriptLock(); verrou.waitLock(10000);
+  try {
+    var p = PropertiesService.getScriptProperties(), fin = +(p.getProperty('BUREAU_ATTENTE') || 0);
+    if (Date.now() > fin || p.getProperty('BUREAU_SECRET') || !/^[a-f0-9-]{64,100}$/.test(secret)) return { ok: false, error: 'Liaison refusée : lance relierBureau() dans le projet Trésorerie.' };
+    p.setProperty('BUREAU_SECRET', secret); p.deleteProperty('BUREAU_ATTENTE'); return { ok: true };
+  } finally { verrou.releaseLock(); }
+}
 function bureau_(req) {
+  if (req.lier) return bureauLier_(String(req.lier));
   var s = PropertiesService.getScriptProperties().getProperty('BUREAU_SECRET');
   if (!s || s.length < 32 || sha256Hex_(String(req.secret || '')) !== sha256Hex_(s)) return { ok: false, error: 'Accès Bureau refusé.' };
   var depuis = String(req.depuis || ''), auj = Utilities.formatDate(new Date(), 'Africa/Tunis', 'yyyy-MM-dd');

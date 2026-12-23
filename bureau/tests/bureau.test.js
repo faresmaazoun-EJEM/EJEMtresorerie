@@ -107,3 +107,12 @@ test('relais Trésorerie : secret exigé, lecture seule, ni montant ni motif de 
   assert.ok(!JSON.stringify(r).includes('CLE-SECRETE')); assert.ok(appels.every(([, me]) => ['search_read', 'formatted_read_group'].includes(me)));
   assert.ok(!appels.some(([, , k]) => (k.fields || []).some((f) => /amount|wage|salary|holiday_status|name_leave|private/.test(f))));
 });
+test('liaison : secret créé par le relais Bureau, accepté une seule fois, seulement après relierBureau()', () => {
+  const t = google({}); vm.createContext(t); vm.runInContext(lis('../../relais/Code.gs') + '\n' + lis('../../relais/Bureau.gs'), t);
+  const pt = {}; t.PropertiesService = google(pt).PropertiesService; t.ensureSetup_ = () => {};
+  const g = relais(); delete g.props.BUREAU_SECRET; g.UrlFetchApp.fetch = (u, o) => ({ getContentText: () => JSON.stringify(poste(t, JSON.parse(o.payload))) });
+  assert.throws(() => g.lier_(), /Liaison refusée/); assert.ok(!g.props.BUREAU_SECRET && !pt.BUREAU_SECRET);
+  t.relierBureau(); g.lier_(); assert.equal(g.props.BUREAU_SECRET, pt.BUREAU_SECRET); assert.ok(pt.BUREAU_SECRET.length >= 64);
+  assert.equal(poste(t, { action: 'bureau', lier: 'a'.repeat(72) }).ok, false, 'pas deux fois');
+  t.relierBureau(); pt.BUREAU_ATTENTE = String(Date.now() - 1); assert.equal(poste(t, { action: 'bureau', lier: 'a'.repeat(72) }).ok, false, 'délai passé');
+});

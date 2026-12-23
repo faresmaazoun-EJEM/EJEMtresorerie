@@ -9,9 +9,9 @@ Page en lecture seule qui montre l'activité du jour : personnages, camions et l
 
 ## Mise en place
 
-1. Relais Trésorerie : ajouter `Bureau.gs` et la ligne `bureau` de `Code.gs`, créer la propriété `BUREAU_SECRET` (32 caractères au moins), publier une nouvelle version.
-2. Compte contact@ejem.tn : nouveau projet Apps Script avec `Code.gs`, `Logique.gs`, `Reglage.gs`, `appsscript.json`. Propriétés : `ODOO_RELAIS`, `BUREAU_SECRET` (même valeur), `CODE` (code choisi ; effacé à la première connexion, seule son empreinte reste).
-3. Exécuter `tester()` une fois (autorisations), puis Déployer › Application Web, « Exécuter en tant que : moi », accès « Tout le monde ».
+1. Relais Trésorerie : ajouter `Bureau.gs` et la ligne `bureau` de `Code.gs`, publier une nouvelle version, puis exécuter `relierBureau()`.
+2. Compte contact@ejem.tn : nouveau projet Apps Script avec `Code.gs`, `Logique.gs`, `Reglage.gs`, `appsscript.json`. Propriétés : `ODOO_RELAIS`, `CODE` (code choisi ; effacé à la première connexion, seule son empreinte reste).
+3. Dans les 15 minutes, exécuter `tester()` une fois (autorisations + secret partagé, créé et échangé entre les deux relais sans copie), puis Déployer › Application Web, « Exécuter en tant que : moi », accès « Tout le monde ».
 4. Mettre l'adresse `/exec` dans `config.js`.
 
 Changer de code : remettre une propriété `CODE`. Les appareils déjà connectés devront entrer le nouveau.

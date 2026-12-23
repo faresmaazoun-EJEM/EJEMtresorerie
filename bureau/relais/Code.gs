@@ -4,7 +4,7 @@
  * Aucune clé Odoo ici. Aucun mail envoyé, modifié ou supprimé. La page GitHub ne contient aucune donnée.
  *
  * Fichiers : Code.gs, Logique.gs, Reglage.gs (équipe, gardé hors de GitHub, modèle : Reglage.exemple.gs), appsscript.json.
- * Propriétés du script : ODOO_RELAIS (adresse /exec du relais Trésorerie), BUREAU_SECRET (même valeur dans les deux projets),
+ * Propriétés du script : ODOO_RELAIS (adresse /exec du relais Trésorerie), BUREAU_SECRET (créé tout seul par tester()),
  *   CODE (code d'accès choisi, 6 caractères minimum : remplacé par son empreinte à la première connexion, puis effacé).
  */
 var JETON_JOURS = 30, ESSAIS = 5, BLOCAGE_MIN = 60, CACHE_S = 240, MAX_MAILS = 400;
@@ -91,9 +91,18 @@ function page_() {
 function odoo_(depuis, factures) {
   var p = props_(), u = p.getProperty('ODOO_RELAIS'), s = p.getProperty('BUREAU_SECRET');
   if (!u || !s) throw new Error('Propriétés ODOO_RELAIS ou BUREAU_SECRET manquantes.');
-  var r = UrlFetchApp.fetch(u, { method: 'post', contentType: 'application/json', muteHttpExceptions: true, payload: JSON.stringify({ action: 'bureau', secret: s, depuis: depuis, factures: factures }) });
-  var x = JSON.parse(r.getContentText()); if (!x.ok) throw new Error('Relais Odoo : ' + x.error);
+  return tresorerie_(u, { secret: s, depuis: depuis, factures: factures });
+}
+function tresorerie_(u, q) {
+  q.action = 'bureau';
+  var x = JSON.parse(UrlFetchApp.fetch(u, { method: 'post', contentType: 'application/json', muteHttpExceptions: true, payload: JSON.stringify(q) }).getContentText());
+  if (!x.ok) throw new Error('Relais Odoo : ' + x.error);
   return x;
+}
+/** Crée le secret partagé et le remet au relais Trésorerie, qui ne l'accepte qu'une fois, juste après relierBureau(). */
+function lier_() {
+  var p = props_(); if (p.getProperty('BUREAU_SECRET')) return;
+  var s = Utilities.getUuid() + Utilities.getUuid(); tresorerie_(p.getProperty('ODOO_RELAIS'), { lier: s }); p.setProperty('BUREAU_SECRET', s);
 }
 
 /* ---------- Mails (lecture seule) ---------- */
@@ -142,8 +151,9 @@ function html_(t) {
     .replace(/&nbsp;/g, ' ').replace(/&#39;|&rsquo;/g, "'").replace(/&gt;/g, '>').replace(/&lt;/g, '<').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
 }
 
-/** À lancer une fois dans l'éditeur : demande les autorisations et vérifie les deux lectures. */
+/** À lancer une fois dans l'éditeur : demande les autorisations, relie le relais Trésorerie et vérifie les deux lectures. */
 function tester() {
+  lier_();
   CacheService.getScriptCache().remove('page');
   var r = page_(), j = r.jours[r.auj];
   console.log('Lecture OK : ' + j.fil.length + ' messages, ' + j.dech.length + ' décharges, ' + Object.keys(j.cam).length + ' camion(s), ' + j.al.length + ' point(s) à voir. ' + r.erreurs.join(' '));
