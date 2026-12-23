@@ -126,6 +126,7 @@ function mails_(depuisMs) {
   for (var i = 0; i < ids.length; i += 100) { var g = cache.getAll(ids.slice(i, i + 100).map(function (x) { return v + x; })); for (var k in g) deja[k] = g[k]; }
   ids.forEach(function (x) { if (deja[v + x]) ev.push(JSON.parse(deja[v + x])); else manquants.push(x); });
   // Gmail limite le débit : petits lots, et les mails refusés sont redemandés après une pause.
+  var raison = '';
   for (var essai = 0; essai < 5 && manquants.length; essai++) {
     var refuses = []; if (essai) Utilities.sleep(1000 * essai);
     for (i = 0; i < manquants.length; i += 20) {
@@ -133,14 +134,14 @@ function mails_(depuisMs) {
       var lot = manquants.slice(i, i + 20), jeton = ScriptApp.getOAuthToken(), garder = {};
       var rep = UrlFetchApp.fetchAll(lot.map(function (x) { return { url: 'https://gmail.googleapis.com/gmail/v1/users/me/messages/' + x + '?format=full', headers: { Authorization: 'Bearer ' + jeton }, muteHttpExceptions: true }; }));
       rep.forEach(function (x, n) {
-        if (x.getResponseCode() !== 200) { refuses.push(lot[n]); return; }
+        if (x.getResponseCode() !== 200) { refuses.push(lot[n]); raison = x.getResponseCode() + ' ' + x.getContentText().slice(0, 400); return; }
         var e = lireMail_(message_(JSON.parse(x.getContentText())), R); ev.push(e); garder[v + lot[n]] = JSON.stringify(e);
       });
       cache.putAll(garder, 21600);
     }
     manquants = refuses;
   }
-  if (manquants.length) console.warn('Mails non lus : ' + manquants.length);
+  if (manquants.length) console.warn('Mails non lus : ' + manquants.length + '. ' + raison);
   ev = ev.filter(Boolean); ev.perdus = manquants.length; return ev;
 }
 function message_(m) {

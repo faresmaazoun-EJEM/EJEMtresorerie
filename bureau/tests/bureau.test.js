@@ -117,7 +117,7 @@ test('liaison : secret créé par le relais Bureau, accepté une seule fois, seu
   t.relierBureau(); pt.BUREAU_ATTENTE = String(Date.now() - 1); assert.equal(poste(t, { action: 'bureau', lier: 'a'.repeat(72) }).ok, false, 'délai passé');
 });
 test('Gmail refuse un mail (trop de demandes) : il est redemandé, et signalé s’il manque encore', () => {
-  const essaie = (refus) => { const g = relais(), f = g.UrlFetchApp.fetchAll; let n = 0; g.UrlFetchApp.fetchAll = (l) => (n++ < refus ? l.map(() => ({ getResponseCode: () => 403 })) : f(l)); return poste(g, { action: 'page', jeton: poste(g, { action: 'login', code: 'mon-code' }).jeton }); };
+  const essaie = (refus) => { const g = relais(), f = g.UrlFetchApp.fetchAll; let n = 0; g.UrlFetchApp.fetchAll = (l) => (n++ < refus ? l.map(() => ({ getResponseCode: () => 403, getContentText: () => 'quota' })) : f(l)); return poste(g, { action: 'page', jeton: poste(g, { action: 'login', code: 'mon-code' }).jeton }); };
   const a = essaie(2); assert.equal(a.jours[a.auj].dech.length, 1); assert.equal(a.erreurs.length, 0);
   assert.match(essaie(99).erreurs[0], /1 mail/);
 });
