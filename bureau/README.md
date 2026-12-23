@@ -5,7 +5,7 @@ Page en lecture seule qui montre l'activité du jour : personnages, camions et l
 - `index.html`, `config.js` : la page (GitHub Pages, `/EJEMtresorerie/bureau/`). Elle ne contient **aucune donnée** : tout arrive du relais après le code d'accès.
 - `relais/` : projet Google Apps Script du compte contact@ejem.tn. Lit les mails avec le droit Google `gmail.readonly` et demande l'activité Odoo au relais Trésorerie (`../relais/Bureau.gs`). **Aucune clé Odoo ici.**
 - `relais/Reglage.exemple.gs` : modèle du réglage de l'équipe. Le vrai `Reglage.gs` (prénoms, adresses, places) reste dans le projet Google, jamais sur GitHub.
-- `tests/` : `node --test bureau/tests/` (données inventées).
+- `tests/` : `npm test` (données inventées).
 
 ## Mise en place
 

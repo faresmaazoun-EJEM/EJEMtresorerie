@@ -1,6 +1,6 @@
 /**
  * Bureau animé EJEM : règles de lecture (mails, factures) et construction de la page.
- * Fonctions pures, sans appel à Google : testées par « node --test bureau/tests/ ».
+ * Fonctions pures, sans appel à Google : testées par « npm test ».
  * Aucun nom d'employé ici (dépôt public) : ils viennent de Reglage.gs, gardé hors de GitHub.
  */
 var HEURE_CONTROLE = 17.5;   // avant 17 h 30, un arrêt du jour sans décharge reste « en attente »
