@@ -83,7 +83,10 @@ function page_() {
     var odoo = null, panne = '';
     try { odoo = odoo_(debut, Object.keys(fa)); } catch (x) { panne = String(x.message || x); console.error(panne); }
     var r = construire_(ev, odoo, REGLAGE, vus_(), maintenant); r.ok = true;
-    if (ev.perdus) r.erreurs.push(ev.perdus + ' mail(s) pas encore lus : des décharges peuvent manquer.');
+    if (ev.perdus) { // lecture incomplète : aucune alerte, elle serait peut-être fausse
+      r.partiel = 1; Object.keys(r.jours).forEach(function (j) { r.jours[j].al = []; });
+      r.erreurs.push('Lecture des mails en cours, encore ' + ev.perdus + ' à lire. La page se complète seule dans une minute.');
+    }
     var t = JSON.stringify(r);
     if (Utilities.newBlob(t).getBytes().length < 95000) cache.put('page', t, odoo && !ev.perdus ? CACHE_S : 45);
     return r;

@@ -170,7 +170,7 @@ function installer(){ // une seule fois : personnages et camions gardent leur pl
  let s=0;for(const k in CAMIONS){const v=CAMIONS[k];v.n=k;v.i=0;v.t=.2;v.de=s++%2?'d':'b';v.vers=v.de==='b'?'c':'i';v.e=el('button','cam');v.e.onclick=()=>ficheCam(v)}}
 function charger(j){jour=j;const D=J();$('jHier').setAttribute('aria-pressed',j===DON.hier);$('jAuj').setAttribute('aria-pressed',j===DON.auj);$('jHier').textContent='Le '+court(DON.hier);$('jAuj').textContent='Aujourd’hui, '+court(DON.auj);tm.forEach(clearTimeout);tm=[];
  for(const g of GENS){const q=conge(g);g.e.replaceChildren(g.n);g.e.classList.toggle('conge',!!q);if(q)g.e.append(cree('small','','en congé'))}
- const vide=()=>{if(!$('alertes').children.length)$('alertes').append(cree('p','ex','Rien à signaler.'))};
+ const vide=()=>{if(!$('alertes').children.length)$('alertes').append(cree('p','ex',DON.partiel?'Lecture en cours.':'Rien à signaler.'))};
  $('alertes').replaceChildren(...D.al.map(q=>{const d=cree('div','al'+(q.n?'':' note')),b=cree('button','','Vu');b.onclick=()=>{D.al=D.al.filter(z=>z!==q);for(const o in DON.jours)DON.jours[o].al=DON.jours[o].al.filter(z=>z.k!==q.k);d.remove();vide();demande({action:'vu',cle:q.k}).catch(e=>panne(e.message))};d.append(cree('p','',q.t),b);return d}));vide();
  $('fil').replaceChildren(...(D.fil.length?D.fil.map(([a,t,h])=>{const li=cree('li');li.append(cree('b','',a),' · '+t+' · '+h);return li}):[cree('li','','Aucun message pour le moment.')]));
  for(const g of[...GENS,...Object.values(CAMIONS)]){g.bu?.remove();g.bu=null}
@@ -216,7 +216,7 @@ function montrer(d){const neuf=!DON,suivre=neuf||jour===DON.auj,etait=jour;DON=d
 async function lire(){if(enCours)return;if(CONF.FIGE)return montrer({...CONF.FIGE,fige:1});if(!localStorage.getItem(CLE))return porte();enCours=true;$('etat').textContent=DON?'Mise à jour…':'Lecture en cours…';
  try{montrer(await demande({action:'page'}))}catch(e){if($('porte').hidden){panne('Lecture impossible : '+e.message+' Nouvel essai dans 5 minutes.');$('etat').textContent=DON?'Lu à '+DON.lu:''}}finally{enCours=false}}
 $('porte').onsubmit=async e=>{e.preventDefault();const b=$('porte').querySelector('button');b.disabled=true;$('erreur').textContent='';try{const d=await demande({action:'login',code:$('code').value});localStorage.setItem(CLE,d.jeton);$('code').value='';$('porte').hidden=true;lire()}catch(x){$('erreur').textContent=x.message}finally{b.disabled=false}};
-let dernier=Date.now();const relire=()=>{if(!document.hidden&&Date.now()-dernier>290000){dernier=Date.now();lire()}};
+let dernier=Date.now();const relire=()=>{if(!document.hidden&&Date.now()-dernier>(DON?.partiel?55000:290000)){dernier=Date.now();lire()}};
 document.querySelector('nav').hidden=true;lire();setInterval(relire,30000);document.addEventListener('visibilitychange',relire);
 setInterval(()=>{if(DON&&!document.hidden)image()},80);setInterval(()=>{if(DON){for(const k in CAMIONS)CAMIONS[k].i++;libelle()}},3500);
 }
