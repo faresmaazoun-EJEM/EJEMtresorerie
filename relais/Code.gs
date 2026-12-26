@@ -7,7 +7,8 @@
  * Sécurité :
  *  - La clé API Odoo est stockée UNIQUEMENT dans les propriétés du script
  *    (Projet > Paramètres du projet > Propriétés du script), jamais dans le code ni sur GitHub.
- *  - Le relais n'appelle que des méthodes de lecture (liste blanche ODOO_READ_METHODS).
+ *  - odoo_() n'accepte que des méthodes de lecture (liste blanche ODOO_READ_METHODS).
+ *    Seule exception, hors de odoo_() : les relevés d'odomètre de l'appli Carburant (Kilometrage.gs).
  *  - 5 codes faux => accès bloqué 1 heure.
  *
  * Propriétés du script à créer (voir le guide d'installation) :
@@ -39,6 +40,7 @@ function doPost(e) {
     ensureSetup_();
     if (action === 'login') return json_(login_(String(req.code || '')));
     if (action === 'bureau') return json_(bureau_(req)); // appli Bureau animé : secret partagé, lecture seule (Bureau.gs)
+    if (action === 'kilometrage') return json_(kilometrage_(req)); // appli Carburant : secret propre, seule écriture = odomètre (Kilometrage.gs)
     checkToken_(req.token);
     if (action === 'data') return json_(getData_());
     if (action === 'refresh') return json_(refresh_());

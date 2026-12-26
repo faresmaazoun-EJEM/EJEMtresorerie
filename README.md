@@ -16,6 +16,14 @@ EJEM Pilotage a été supprimé le 17/12/2026 : ses chiffres de direction sont e
 - `relais/Calcul.gs` est **généré** à partir de `app.js` : après tout changement du calcul, lancer `npm run calcul`, puis `npm test`.
 - Dans le projet Apps Script : fichiers `Code.gs`, `Calcul.gs`, `Direction.gs` (supprimer `Pilotage.gs`), puis déployer une nouvelle version.
 
+## Kilométrage de l'appli Carburant (seule écriture dans Odoo)
+
+`relais/Kilometrage.gs` reçoit chaque dimanche les kilométrages d'EJEM Carburant et les ajoute à l'odomètre du véhicule (Parc automobile). Il ne peut écrire que sur ce modèle : ajouter un relevé, ou corriger un relevé qu'il a créé. Un km à plus de 2 000 km du plus haut relevé d'Odoo est refusé (20 000 km pour un rattrapage confirmé à la main).
+
+1. Coller `Code.gs` et `Kilometrage.gs`, puis déployer une nouvelle version.
+2. Lancer `relierKilometrage()` ici, puis `lierKilometrage()` dans le projet EJEM Carburant dans les 15 minutes : le secret, propre à cette liaison, passe tout seul.
+3. Le relais contrôle sans rien écrire jusqu'à `autoriserEcritureKilometrage()`. `couperEcritureKilometrage()` coupe l'écriture à tout moment.
+
 ## Paiements en cours et factures ouvertes
 
 Un paiement « en cours » pas encore lettré dans Odoo laisse sa facture ouverte. Le relais lit la part non lettrée de chaque paiement et `deduire()` (`app.js`) la retire des factures ouvertes du même partenaire : même montant d'abord, puis la plus ancienne échéance. Seuls les paiements comptés dans la prévision sont déduits ; pour un paiement « à vérifier » ou exclu, c'est la facture qui reste comptée. Une information du tableau de bord nomme les paiements à lettrer.
