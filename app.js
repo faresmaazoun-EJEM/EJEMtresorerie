@@ -68,8 +68,13 @@ var S = { raw: null, params: clone(DEFAULTS), photos: [], tab: 'dash', retard: n
 function api(action, body) {
   if (DEMO) return demoApi(action, body);
   var payload = Object.assign({ action: action, token: localStorage.getItem(TOKEN_KEY) || '' }, body || {});
-  return fetch(RELAY, { method: 'POST', body: JSON.stringify(payload) })
+  // Sans limite, un relais muet laisserait l'écran attendre pour toujours. La lecture d'Odoo a droit à plus de temps.
+  var coupe = new AbortController(), delai = window.DELAI_MAX || (action === 'refresh' ? 180000 : 60000);
+  var minuteur = setTimeout(function () { coupe.abort(); }, delai);
+  return fetch(RELAY, { method: 'POST', body: JSON.stringify(payload), signal: coupe.signal })
     .then(function (r) { return r.json(); })
+    .catch(function (e) { throw new Error(coupe.signal.aborted ? 'pas de réponse du relais, réessayer dans une minute.' : 'relais injoignable, vérifier la connexion internet.'); })
+    .finally(function () { clearTimeout(minuteur); })
     .then(function (j) {
       if (j.auth) { localStorage.removeItem(TOKEN_KEY); showLogin(j.error); throw new Error(j.error); }
       return j;
@@ -838,7 +843,11 @@ function start() {
     S.raw = j.raw; S.params = merge(DEFAULTS, j.params); S.photos = j.photos || []; S.noCode = !!j.noCode;
     S.retard = S.params.retardDefaut; S.impayes = S.params.impayesDefaut;
     recompute(); render(); if (S.raw) computeFiab();
-  }).catch(function () {});
+  }).catch(function (e) {
+    if (/Session/.test(e.message)) return;
+    $('#view').innerHTML = '<div class="card"><p><b>Ouverture impossible</b> : ' + esc(e.message) + '</p><button class="btn" type="button" id="reessayer">Réessayer</button></div>';
+    $('#reessayer').addEventListener('click', function () { $('#view').innerHTML = ''; start(); });
+  });
 }
 
 /* ======================================================================
