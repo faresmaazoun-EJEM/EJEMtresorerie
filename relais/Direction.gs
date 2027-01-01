@@ -18,11 +18,36 @@ function dirJour_(d) { return Utilities.formatDate(d || new Date(), 'Africa/Tuni
 function dirFinDeMois_(m) { var a = +m.slice(0, 4), n = +m.slice(5, 7); return dirJour_(new Date(Date.UTC(a, n, 0, 12))); }
 function dirMoisPrec_(m) { var a = +m.slice(0, 4), n = +m.slice(5, 7) - 1; if (!n) { a--; n = 12; } return a + '-' + ('0' + n).slice(-2); }
 
+/* Demandes à Odoo, écrites une seule fois : servent à la lecture groupée (dirPrevoir_) et à la lecture normale. */
+function dirQCa_(debut, fin) {
+  return ['account.invoice.report', 'formatted_read_group',
+    [[['state', '=', 'posted'], ['move_type', 'in', ['out_invoice', 'out_refund']], ['invoice_date', '>=', debut], ['invoice_date', '<=', fin]]],
+    { groupby: ['invoice_date:month'], aggregates: ['price_subtotal:sum', 'price_margin:sum'] }];
+}
+function dirQDevis_() {
+  var d1 = new Date(Date.now() - DIR_DEVIS_JOURS * 86400000), d2 = new Date(Date.now() - DIR_DEVIS_MAX_JOURS * 86400000);
+  return ['sale.order', 'formatted_read_group', [[['state', '=', 'sent'], ['date_order', '<', dirJour_(d1) + ' 00:00:00'], ['date_order', '>=', dirJour_(d2) + ' 00:00:00']]],
+    { groupby: [], aggregates: ['amount_untaxed:sum', '__count'] }];
+}
+function dirQStock_(off) {
+  return ['stock.quant', 'search_read', [[['location_id.usage', '=', 'internal'], ['quantity', '>', 0]]], { fields: ['product_id', 'value'], limit: 500, offset: off, order: 'id' }];
+}
+function dirQVendus_() {
+  return ['account.invoice.report', 'formatted_read_group', [[['state', '=', 'posted'], ['move_type', '=', 'out_invoice'],
+    ['invoice_date', '>=', dirJour_(new Date(Date.now() - DIR_DORMANT_JOURS * 86400000))]]], { groupby: ['product_id'], aggregates: ['__count'] }];
+}
+/** Même jour du mois dernier, ou son dernier jour. */
+function dirMemeJour_(pm, today) { var fin = dirFinDeMois_(pm), j = pm + '-' + today.slice(8, 10); return j > fin ? fin : j; }
+/** Tout ce que lectureDirection_ va lire, à demander d'un coup. Les pages de stock en trop reviennent vides. */
+function dirPrevoir_(today) {
+  var m = today.slice(0, 7), pm = dirMoisPrec_(m);
+  return [dirQCa_(m + '-01', today), dirQCa_(pm + '-01', dirFinDeMois_(pm)), dirQCa_(pm + '-01', dirMemeJour_(pm, today)),
+    dirQDevis_(), dirQVendus_(), dirQStock_(0), dirQStock_(500), dirQStock_(1000), dirQStock_(1500)];
+}
+
 /** CA HT et marge par mois (factures validées − avoirs) entre deux dates. */
 function dirCaMarge_(o, debut, fin) {
-  var g = o('account.invoice.report', 'formatted_read_group',
-    [[['state', '=', 'posted'], ['move_type', 'in', ['out_invoice', 'out_refund']], ['invoice_date', '>=', debut], ['invoice_date', '<=', fin]]],
-    { groupby: ['invoice_date:month'], aggregates: ['price_subtotal:sum', 'price_margin:sum'] });
+  var g = o.apply(null, dirQCa_(debut, fin));
   var parMois = {};
   g.forEach(function (x) { parMois[String(gkey_(x['invoice_date:month'])).slice(0, 7)] = { ca: dirR3_(x['price_subtotal:sum']), marge: dirR3_(x['price_margin:sum']) }; });
   return parMois;
@@ -35,18 +60,14 @@ function dirCommercial_(o, today) {
   try { var cm = dirCaMarge_(o, m + '-01', today)[m] || { ca: 0, marge: 0 }; r.ca = cm.ca; r.mg = dirMg_(cm); }
   catch (e) { err.push('CA / marge : ' + e.message); }
   try {
-    var d1 = new Date(Date.now() - DIR_DEVIS_JOURS * 86400000), d2 = new Date(Date.now() - DIR_DEVIS_MAX_JOURS * 86400000);
-    var g = o('sale.order', 'formatted_read_group', [[['state', '=', 'sent'], ['date_order', '<', dirJour_(d1) + ' 00:00:00'], ['date_order', '>=', dirJour_(d2) + ' 00:00:00']]],
-      { groupby: [], aggregates: ['amount_untaxed:sum', '__count'] });
+    var g = o.apply(null, dirQDevis_());
     r.dv = g.length ? g[0].__count : 0; r.dvMontant = g.length ? dirR3_(g[0]['amount_untaxed:sum']) : 0;
   } catch (e) { err.push('Devis : ' + e.message); }
   try {
     var quants = [], off = 0, l;
-    do { l = o('stock.quant', 'search_read', [[['location_id.usage', '=', 'internal'], ['quantity', '>', 0]]], { fields: ['product_id', 'value'], limit: 500, offset: off, order: 'id' }); quants = quants.concat(l); off += 500; } while (l.length === 500);
+    do { l = o.apply(null, dirQStock_(off)); quants = quants.concat(l); off += 500; } while (l.length === 500);
     var vendus = {};
-    o('account.invoice.report', 'formatted_read_group', [[['state', '=', 'posted'], ['move_type', '=', 'out_invoice'],
-      ['invoice_date', '>=', dirJour_(new Date(Date.now() - DIR_DORMANT_JOURS * 86400000))]]], { groupby: ['product_id'], aggregates: ['__count'] })
-      .forEach(function (x) { vendus[gkey_(x.product_id)] = true; });
+    o.apply(null, dirQVendus_()).forEach(function (x) { vendus[gkey_(x.product_id)] = true; });
     r.vs = 0; r.sd = 0;
     quants.forEach(function (q) { var v = Number(q.value) || 0; r.vs += v; if (!vendus[gkey_(q.product_id)]) r.sd += v; });
     r.vs = Math.round(r.vs); r.sd = Math.round(r.sd);
@@ -67,9 +88,7 @@ function dirNetFinDeMois_(o, m) {
 function lectureDirection_(o, today) {
   var com = dirCommercial_(o, today), m = today.slice(0, 7), pm = dirMoisPrec_(m), prec = {}, err = com.erreurs.slice();
   try {
-    var fin = dirFinDeMois_(pm), memeJour = pm + '-' + today.slice(8, 10);
-    if (memeJour > fin) memeJour = fin;
-    var complet = dirCaMarge_(o, pm + '-01', fin)[pm], partiel = dirCaMarge_(o, pm + '-01', memeJour)[pm];
+    var complet = dirCaMarge_(o, pm + '-01', dirFinDeMois_(pm))[pm], partiel = dirCaMarge_(o, pm + '-01', dirMemeJour_(pm, today))[pm];
     prec.ca = partiel ? partiel.ca : 0; prec.mg = dirMg_(complet);
   } catch (e) { err.push('Mois dernier (CA / marge) : ' + e.message); }
   var photo = readFile_('mois-' + pm + '.json');
@@ -88,7 +107,8 @@ function lectureDirection_(o, today) {
  * Les chiffres « instantanés » (devis, stock, trésorerie − dettes, traites) sont ceux du 1er à 6 h, soit la fin du mois écoulé ;
  * le CA et la marge sont ceux du mois écoulé complet.
  */
-function photoDuMois() {
+function photoDuMois() { surveiller_('photo du mois', photoDuMois_); }
+function photoDuMois_() {
   var r = refresh_(), raw = r.raw, pm = dirMoisPrec_(raw.today.slice(0, 7));
   var saved = readFile_('parametres.json');
   var P = CALCUL_.merge(CALCUL_.DEFAULTS, saved ? JSON.parse(saved) : null);

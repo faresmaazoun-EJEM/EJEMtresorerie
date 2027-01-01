@@ -7,7 +7,7 @@ function relais(extra) {
   const props = Object.assign({ ODOO_URL: 'https://odoo.test', ODOO_DB: 'db', ODOO_LOGIN: 'x', ODOO_KEY: 'CLE-SECRETE', TOKEN_SECRET: 'x', TRIGGER_OK: '1', TRIGGER_MOIS_OK: '1', KM_SECRET: SECRET, KM_ECRITURE: 'oui' }, extra);
   const vehicules = [{ id: 3, odometer_unit: 'kilometers' }, { id: 9, odometer_unit: 'miles' }], releves = [{ id: 50, vehicle_id: 3, date: '2026-12-01', value: 100000 }], ecrits = [];
   const vrai = (r, [k, op, x]) => op === '=' ? r[k] === x : op === '!=' ? r[k] !== x : op === 'in' ? x.includes(r[k]) : assert.fail(op);
-  const ctx = { console: { log() {} }, uid: 5,
+  const ctx = { console: { log() {}, error() {} }, uid: 5,
     PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props[k] || null, setProperty: (k, v) => { props[k] = v; }, deleteProperty: (k) => { delete props[k]; } }) },
     LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
     ContentService: { MimeType: {}, createTextOutput: (t) => ({ t, setMimeType() { return this; } }) },

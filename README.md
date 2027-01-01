@@ -27,3 +27,12 @@ EJEM Pilotage a été supprimé le 17/12/2026 : ses chiffres de direction sont e
 ## Paiements en cours et factures ouvertes
 
 Un paiement « en cours » pas encore lettré dans Odoo laisse sa facture ouverte. Le relais lit la part non lettrée de chaque paiement et `deduire()` (`app.js`) la retire des factures ouvertes du même partenaire : même montant d'abord, puis la plus ancienne échéance. Seuls les paiements comptés dans la prévision sont déduits ; pour un paiement « à vérifier » ou exclu, c'est la facture qui reste comptée. Une information du tableau de bord nomme les paiements à lettrer.
+
+## Accès, alertes et copies
+
+- Code faux 5 fois : accès bloqué 1 heure et mail au propriétaire du dossier privé. Sans code défini, personne n'entre (`definirCode()`).
+- Panne (Odoo, Google) ou photo automatique ratée : un mail, un toutes les 6 heures au plus par sujet. Le mail part avec le droit Gmail déjà donné pour le widget.
+- `ODOO_CLE_EXPIRE` (Propriétés du script, AAAA-MM-JJ, facultatif) : rappel par mail 30 jours puis 7 jours avant la fin de la clé Odoo.
+- Avant le premier enregistrement du jour, `parametres.json` est copié dans le sous-dossier « Copies » : 14 jours, puis une copie par mois pendant un an.
+- « Actualiser » lit Odoo par groupes (`lecteur_`, `o.prevoir`). Une lecture absente du groupe est faite seule : le résultat est le même.
+- La page n'exécute que ses propres fichiers et n'envoie rien ailleurs que chez Google (`Content-Security-Policy` de `index.html`).
